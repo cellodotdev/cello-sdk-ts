@@ -252,7 +252,7 @@ Cello's authentication model is described in its [ADR-0014](https://github.com/c
 
 Cello ships a black-box conformance runner for the worker protocol ([`worker-v1.md`](https://github.com/cellodotdev/cello/blob/main/docs/protocol/worker-v1.md), "Conformance suite"). The `conformance` CI job runs it against [`conformance/worker`](conformance/worker), a worker built from this package, and fails when any of the eleven scenarios fails. The scenario report is uploaded as the workflow artifact `conformance-report`, and the job is a required check on pull requests.
 
-- **The pin.** `cello.version` holds the cello image tag (today `sha-80f7f69`, a `main` build). The job pulls `ghcr.io/cellodotdev/cello-orchestrator:<tag>` and `ghcr.io/cellodotdev/cello-conformance:<tag>`. The Pipeline CRD in `test/crd/testdata` is pinned to the same version.
+- **The pin.** `cello.version` holds the cello image tag (today `0.3.0`, a cello release). The job pulls `ghcr.io/cellodotdev/cello-orchestrator:<tag>` and `ghcr.io/cellodotdev/cello-conformance:<tag>`. The Pipeline CRD in `test/crd/testdata` is pinned to the same version.
 - **Run it locally** (Docker running): `pnpm conformance`. To build cello from a checkout at the pinned version: `CELLO_SRC=../cello pnpm conformance`. Reports land in `.build/conformance/`.
 - **The negative runs.** `pnpm conformance:negative` runs the worker with a fault from `conformance/worker/faults.ts` and passes only when the runner reports the matching failure: `CONFORMANCE_FAULT=no-heartbeat` (it never heartbeats) must fail `heartbeat`, and `CONFORMANCE_FAULT=bad-result` (its results have a misnamed `status` field) must fail `result`. They prove the suite catches a broken worker.
 - **Bump the pin.** Check out cello at the new version and run `pnpm pin-cello <tag> <checkout>`. It checks that the checkout is at the tag, writes `cello.version` and copies the CRD. Review the diff of `test/crd/testdata`, then run `pnpm check`, `pnpm test:crd` and `pnpm conformance`.
@@ -271,9 +271,9 @@ Tools (Node 24.22.3, pnpm 12.23.0, kind, kubectl) come from [mise](https://mise.
 
 ## Compatibility
 
-| SDK version | Worker protocol | Tested against cello   | Pipeline CRD         |
-| ----------- | --------------- | ---------------------- | -------------------- |
-| `0.3.0`     | 1.0, 1.1        | `sha-80f7f69` (`main`) | `cello.dev/v1alpha1` |
+| SDK version | Worker protocol | Tested against cello | Pipeline CRD         |
+| ----------- | --------------- | -------------------- | -------------------- |
+| `0.3.0`     | 1.0, 1.1        | `0.3.0`              | `cello.dev/v1alpha1` |
 
 The worker runtime offers both protocol versions at registration and uses what the orchestrator selects; features that need 1.1 are used only when the register response advertises them. The "tested against" column is `cello.version`, the build the conformance job and the CRD copy in `test/crd` are pinned to. Cello's [version compatibility policy](https://github.com/cellodotdev/cello/blob/main/docs/compatibility.md) governs what a cello release may change.
 
