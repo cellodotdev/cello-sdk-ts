@@ -1,0 +1,22 @@
+{
+  "$schema": "https://typedoc.org/schema.json",
+  "entryPoints": [
+    "src/index.ts",
+    "src/pipeline/index.ts",
+    "src/testing/index.ts",
+    "src/prometheus/index.ts",
+    "src/otel/index.ts"
+  ],
+  "tsconfig": "tsconfig.json",
+  "out": ".build/docs",
+  "excludePrivate": true,
+  "excludeInternal": true,
+  "treatWarningsAsErrors": true,
+  "validation": {
+    "notExported": true,
+    "invalidLink": true,
+    "notDocumented": true
+  },
+  "readme": "none",
+  "requiredToBeDocumented": ["Enum", "Variable", "Function", "Class", "Interface", "TypeAlias"]
+}

@@ -1,0 +1,76 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+jobs:
+  # The whole of CI (check, crd, conformance) must be green for the tagged commit before anything
+  # is published.
+  ci:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+    secrets: inherit
+
+  publish:
+    needs: ci
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: 'node pnpm'
+      - run: pnpm install --frozen-lockfile
+      - name: package.json has the version of the tag
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          have=$(node -p "require('./package.json').version")
+          if [ "$have" != "$version" ]; then
+            echo "package.json version is $have, the tag is $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+      - name: CHANGELOG.md has an entry for this version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          version="${version%%-*}"
+          if ! grep -q "^## \[$version\]" CHANGELOG.md; then
+            echo "CHANGELOG.md has no '## [$version]' heading" >&2
+            exit 1
+          fi
+      - run: pnpm build
+      - run: pnpm pack-test
+      - run: pnpm run docs
+      # Trusted publishing (OIDC) with a provenance statement. NPM_TOKEN is only used while the package has no
+      # trusted publisher yet; when it is empty, npm authenticates through OIDC.
+      - name: Publish to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -n "$NODE_AUTH_TOKEN" ]; then echo "//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}" > ~/.npmrc; fi
+          flags=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--tag next); fi
+          npm publish ${flags[@]+"${flags[@]}"}
+      - name: Pack the release assets
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          mkdir -p .build/release
+          npm pack --pack-destination .build/release
+          (cd .build/release && sha256sum cellodotdev-cello-sdk-*.tgz | tee "cellodotdev-cello-sdk-$version.tgz.sha256")
+          tar -czf ".build/release/cello-sdk-$version-api-docs.tar.gz" -C .build/docs .
+      - name: Create the GitHub Release
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          flags=(--verify-tag --generate-notes)
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" "${flags[@]}" \
+            ".build/release/cellodotdev-cello-sdk-$version.tgz" \
+            ".build/release/cellodotdev-cello-sdk-$version.tgz.sha256" \
+            ".build/release/cello-sdk-$version-api-docs.tar.gz"

@@ -1,0 +1,7 @@
+dist
+.build
+coverage
+pnpm-lock.yaml
+test/crd/testdata
+CHANGELOG.md
+test/testdata
