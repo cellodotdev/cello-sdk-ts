@@ -228,7 +228,7 @@ describe('onFailure', () => {
     );
     await runOne(defineTask({ name: 'work', handler: () => 10n }), { worker });
     expect(failures).toHaveLength(2);
-    expect(failures[0]).toMatch(/^invalid input: id: /);
+    expect(failures[0]).toMatch(/^task work: invalid input: 1 issue: /);
     expect(failures[1]).toMatch(/^encode output: /);
   });
 

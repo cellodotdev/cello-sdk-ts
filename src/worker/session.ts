@@ -799,7 +799,10 @@ class Session {
     try {
       return JSON.parse(text);
     } catch (error) {
-      throw new NonRetryableError(`decode input: ${toError(error).message}`, { cause: error });
+      // V8's JSON.parse message quotes the input, so the reported text is fixed.
+      throw new NonRetryableError('decode input: the stored input is not valid JSON', {
+        cause: error,
+      });
     }
   }
 

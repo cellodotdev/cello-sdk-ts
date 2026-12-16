@@ -12,6 +12,7 @@ All notable changes to this package are recorded here, following [Keep a Changel
 
 ### Changed
 
+- Validation messages are a summary by default: `task <name>: invalid input: <n> issue(s): …` with the shape of each path and the library's issue code, never a validator's text or a key of the data. The validator's text is logged as a warning; `TaskDefinition.reportValidationMessages` opts back in. The messages for input that is not JSON and for an output that does not encode no longer quote the engine's text.
 - A 429 answer is a `RateLimitedError`, no longer a `RejectedError`: nothing was done, and the caller decides when to send again.
 
 ## [0.3.0] - 2026-12-14

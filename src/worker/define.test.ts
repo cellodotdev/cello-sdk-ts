@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { z } from 'zod';
-import { type TaskDefinition, defineTask } from '../index.js';
+import { type TaskDefinition, type WorkerOptions, defineTask } from '../index.js';
 import { FakeOrchestrator } from '../testing/orchestrator.js';
 import type { TaskResult } from '../testing/task.js';
-import { startWorker, until, useFakeClock } from './session.fixture.js';
-import { validateValue } from './schema.js';
+import { captureLogger, startWorker, until, useFakeClock } from './session.fixture.js';
+import { type ValidationFailure, validateValue } from './schema.js';
 
 beforeEach(useFakeClock);
 afterEach(() => {
@@ -14,10 +14,11 @@ afterEach(() => {
 async function resultOf<In, Out>(
   definition: TaskDefinition<In, Out>,
   input: unknown,
+  options: WorkerOptions = {},
 ): Promise<TaskResult> {
   const orchestrator = new FakeOrchestrator();
   orchestrator.enqueue({ name: definition.name, input });
-  const started = startWorker(orchestrator, {}, (w) => w.register(definition));
+  const started = startWorker(orchestrator, options, (w) => w.register(definition));
   await until(() => orchestrator.results().length === 1);
   await started.stop();
   return orchestrator.results()[0] as TaskResult;
@@ -85,8 +86,76 @@ describe('input validation', () => {
     const calls: unknown[] = [];
     const result = await resultOf(welcome(calls), { userId: 7 });
     expect(result).toMatchObject({ status: 'failed', retryable: false });
-    expect(result.error).toMatch(/^invalid input: userId: /);
+    expect(result.error).toMatch(/^task welcome: invalid input: 1 issue: \* \(invalid_type\)$/);
     expect(calls).toEqual([]);
+  });
+
+  describe('task data', () => {
+    const sentinel = 'SENTINEL-4F2A';
+    const roleTask = (extra: { reportValidationMessages?: boolean } = {}) =>
+      defineTask({
+        name: 'role',
+        input: z.object({ role: z.enum(['admin']) }),
+        handler: () => 'ok',
+        ...extra,
+      });
+
+    it('keeps the data out of the reported summary', async () => {
+      const result = await resultOf(roleTask(), { role: sentinel });
+      expect(result).toMatchObject({ status: 'failed', retryable: false });
+      expect(result.error).toMatch(/^task role: invalid input: 1 issue/);
+      expect(result.error).not.toContain('SENTINEL');
+    });
+
+    it('keeps a record key of the data out of the summary', async () => {
+      const task = defineTask({
+        name: 'map',
+        input: z.record(z.string(), z.string()),
+        handler: () => 'ok',
+      });
+      const result = await resultOf(task, { [sentinel]: 1 });
+      expect(result.status).toBe('failed');
+      expect(result.error).not.toContain('SENTINEL');
+    });
+
+    it('names only the class of an error a plain validator threw', async () => {
+      const task = defineTask({
+        name: 'plain',
+        input: () => {
+          throw new Error(`bad ${sentinel}`);
+        },
+        handler: () => 'ok',
+      });
+      const result = await resultOf(task, 1);
+      expect(result.error).toBe('task plain: invalid input: the validator threw Error');
+    });
+
+    it('reports the validator messages when the task opts in', async () => {
+      const result = await resultOf(roleTask({ reportValidationMessages: true }), {
+        role: sentinel,
+      });
+      expect(result.error).toMatch(/^task role: invalid input: role: /);
+    });
+
+    it('logs the validator messages as a warning', async () => {
+      const { logger, records } = captureLogger();
+      await resultOf(roleTask(), { role: sentinel }, { logger });
+      const warning = records.find((r) => r.level === 'warn' && r.msg === 'invalid input');
+      expect(warning?.fields['issues']).toMatch(/^role: /);
+    });
+
+    it('names a result that is circular through a property without printing it', async () => {
+      const task = defineTask({
+        name: 'cycle',
+        handler: () => {
+          const output: Record<string, unknown> = {};
+          output[sentinel] = output;
+          return output;
+        },
+      });
+      const result = await resultOf(task, null);
+      expect(result.error).toBe("encode output: the handler's result is not JSON (TypeError)");
+    });
   });
 
   it('works with a plain function validator', async () => {
@@ -107,7 +176,7 @@ describe('input validation', () => {
     expect(bad).toMatchObject({
       status: 'failed',
       retryable: false,
-      error: 'invalid input: must be a positive number',
+      error: 'task positive: invalid input: the validator threw Error',
     });
     expect(calls).toEqual([21]);
   });
@@ -122,7 +191,7 @@ describe('output validation', () => {
     });
     const result = await resultOf(task, null);
     expect(result).toMatchObject({ status: 'failed', retryable: false });
-    expect(result.error).toMatch(/^invalid output: ok: /);
+    expect(result.error).toMatch(/^task wrong: invalid output: 1 issue: \* \(invalid_type\)$/);
   });
 
   it('reports the validated, transformed output', async () => {
@@ -136,12 +205,22 @@ describe('output validation', () => {
 });
 
 describe('validateValue', () => {
-  it('joins the issues of a Standard Schema with their paths', async () => {
+  it('joins the issues of a Standard Schema with their paths in the detail', async () => {
     const schema = z.object({ user: z.object({ id: z.string() }), tags: z.array(z.string()) });
     const result = await validateValue(schema, { user: { id: 1 }, tags: ['a', 2] });
-    expect(result).toHaveProperty('issues');
-    const { issues } = result as { issues: string };
-    expect(issues).toMatch(/^user\.id: .*; tags\.1: /);
+    expect(result).toHaveProperty('failure');
+    const { failure } = result as { failure: ValidationFailure };
+    expect(failure.detail).toMatch(/^user\.id: .*; tags\.1: /);
+    expect(failure.summary).toBe('2 issues: *.* (invalid_type); *.[1] (invalid_type)');
+  });
+
+  it('lists at most five issues in the summary', async () => {
+    const schema = z.array(z.string());
+    const result = await validateValue(schema, [1, 2, 3, 4, 5, 6, 7]);
+    const { failure } = result as { failure: ValidationFailure };
+    expect(failure.summary).toBe(
+      '7 issues: [0] (invalid_type); [1] (invalid_type); [2] (invalid_type); [3] (invalid_type); [4] (invalid_type); and 2 more',
+    );
   });
 
   it('reads path segments that are objects and symbols', async () => {
@@ -154,7 +233,33 @@ describe('validateValue', () => {
         }),
       },
     };
-    expect(await validateValue(schema, null)).toEqual({ issues: 'a.0.Symbol(s): bad; top' });
+    expect(await validateValue(schema, null)).toEqual({
+      failure: {
+        detail: 'a.0.Symbol(s): bad; top',
+        summary: '2 issues: *.[0].*; (root)',
+      },
+    });
+  });
+
+  it('reports a code only when it is a short identifier', async () => {
+    const schema = {
+      '~standard': {
+        version: 1 as const,
+        vendor: 'test',
+        validate: () => ({
+          issues: [
+            { message: 'm', code: 'too_small' },
+            { message: 'm', kind: 'literal' },
+            { message: 'm', code: 'Quote: SENTINEL' },
+            { message: 'm', code: 7 },
+          ],
+        }),
+      },
+    };
+    const result = await validateValue(schema, null);
+    expect((result as { failure: ValidationFailure }).failure.summary).toBe(
+      '4 issues: (root) (too_small); (root) (literal); (root); (root)',
+    );
   });
 
   it('accepts an asynchronous validator', async () => {

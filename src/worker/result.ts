@@ -73,8 +73,11 @@ export function newResultBody(
       const outputJson = JSON.stringify(output ?? null) ?? 'null';
       return { body: { status: 'succeeded', outputJson }, downgrades: [] };
     } catch (encodeError) {
-      const reason = encodeError instanceof Error ? encodeError.message : String(encodeError);
-      failure = new Error(`encode output: ${reason}`);
+      // The engine's message can quote the output, such as the property that closes a cycle. No
+      // cause either: findInChain would classify the failure by it.
+      const kind =
+        encodeError instanceof Error ? encodeError.constructor.name : 'a non-Error value';
+      failure = new Error(`encode output: the handler's result is not JSON (${kind})`);
     }
   }
   const failed: ResultBody = { status: 'failed', error: { message: messageOf(failure) } };

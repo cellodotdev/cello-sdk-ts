@@ -96,7 +96,8 @@ export interface WorkerOptions {
    * handler, an output that does not encode or validate, an upload the orchestrator refused) with
    * the error and the task, before the result is sent: the place for an error reporter such as
    * Sentry. It is not called for a result of status `retry`. A throw or rejection is logged and
-   * the result is still sent.
+   * the result is still sent. The message of the error is stored with the run and shown to
+   * everyone who may read it: never put the task's input or output into it.
    */
   onFailure?: (error: unknown, task: Task) => void | Promise<void>;
   /**
