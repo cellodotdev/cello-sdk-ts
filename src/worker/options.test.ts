@@ -7,8 +7,36 @@ afterEach(() => {
 
 describe('resolveScope', () => {
   it('returns undefined when neither variable is set or both are empty', () => {
-    expect(resolveScope({})).toBeUndefined();
-    expect(resolveScope({ CELLO_WORKER_NAMESPACE: '', CELLO_WORKER_PIPELINE: '' })).toBeUndefined();
+    expect(resolveScope(undefined, {})).toBeUndefined();
+    expect(
+      resolveScope(undefined, { CELLO_WORKER_NAMESPACE: '', CELLO_WORKER_PIPELINE: '' }),
+    ).toBeUndefined();
+  });
+
+  it('returns the option when no variable is set', () => {
+    const scope = { namespace: 'shop', pipeline: 'orders' };
+    expect(resolveScope(scope, {})).toEqual(scope);
+  });
+
+  it('lets both variables win over the option', () => {
+    const env = { CELLO_WORKER_NAMESPACE: 'cello-dev', CELLO_WORKER_PIPELINE: 'hello' };
+    expect(resolveScope({ namespace: 'shop', pipeline: 'orders' }, env)).toEqual({
+      namespace: 'cello-dev',
+      pipeline: 'hello',
+    });
+  });
+
+  it.each([
+    [{ namespace: 'Shop', pipeline: 'orders' }, 'namespace "Shop" is not a DNS-1123 label'],
+    [{ namespace: 'a.b', pipeline: 'orders' }, 'namespace "a.b" is not a DNS-1123 label'],
+    [
+      { namespace: 'a'.repeat(64), pipeline: 'orders' },
+      `namespace "${'a'.repeat(64)}" is not a DNS-1123 label`,
+    ],
+    [{ namespace: 'shop', pipeline: 'a_b' }, 'pipeline "a_b" is not a DNS-1123 subdomain'],
+    [{ namespace: 'shop', pipeline: '-a' }, 'pipeline "-a" is not a DNS-1123 subdomain'],
+  ])('rejects the scope %j', (scope, text) => {
+    expect(() => resolveScope(scope, {})).toThrow(`worker: scope ${text}`);
   });
 
   it.each([
@@ -16,7 +44,7 @@ describe('resolveScope', () => {
     [{ CELLO_WORKER_PIPELINE: 'hello' }],
     [{ CELLO_WORKER_NAMESPACE: 'cello-dev', CELLO_WORKER_PIPELINE: '' }],
   ])('rejects one variable without the other: %j', (env) => {
-    expect(() => resolveScope(env)).toThrow(
+    expect(() => resolveScope(undefined, env)).toThrow(
       'worker: CELLO_WORKER_NAMESPACE and CELLO_WORKER_PIPELINE must be set together',
     );
   });

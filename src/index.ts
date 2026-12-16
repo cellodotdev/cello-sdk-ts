@@ -62,6 +62,7 @@ export type {
   Interceptor,
   Lifecycle,
   Metrics,
+  QueueScope,
   RetryPolicy,
   TaskStatus,
   WorkerOptions,

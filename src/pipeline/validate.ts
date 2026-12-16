@@ -1,3 +1,10 @@
+import {
+  DNS_LABEL_PATTERN,
+  MAX_DNS_LABEL_LENGTH,
+  MAX_DNS_SUBDOMAIN_LENGTH,
+  isDnsLabel,
+  isDnsSubdomain,
+} from '../dns.js';
 import { scheduleProblem } from './cron.js';
 import { parseDuration } from './duration.js';
 import type {
@@ -18,19 +25,9 @@ const maxAttempts = 100;
 const maxPercent = 100;
 const maxCapacity = 1024;
 const maxDurationLength = 32;
-const maxNameLength = 63;
-const maxSubdomain = 253;
 const maxLabelPart = 63;
 
-/** The grammar of stage names, which are also task names, and of namespaces. */
-const dnsLabel = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/;
 const labelName = /^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$/;
-
-const isDnsLabel = (text: string): boolean => text.length <= maxNameLength && dnsLabel.test(text);
-
-/** A DNS-1123 subdomain: dot-separated labels, each a DNS-1123 label, within 253 characters. */
-const isSubdomain = (text: string): boolean =>
-  text.length <= maxSubdomain && text.split('.').every(isDnsLabel);
 
 /** The Kubernetes label value rule: empty, or a name of at most 63 characters. */
 const isLabelValue = (text: string): boolean =>
@@ -41,7 +38,7 @@ function isQualifiedName(text: string): boolean {
   const slash = text.indexOf('/');
   const prefix = slash < 0 ? undefined : text.slice(0, slash);
   const name = slash < 0 ? text : text.slice(slash + 1);
-  if (prefix !== undefined && !isSubdomain(prefix)) return false;
+  if (prefix !== undefined && !isDnsSubdomain(prefix)) return false;
   return name !== '' && name.length <= maxLabelPart && labelName.test(name);
 }
 
@@ -76,10 +73,10 @@ class Violations {
   metadata(p: Pipeline): void {
     if (p.name === '') {
       this.add('metadata.name', 'is required');
-    } else if (!isSubdomain(p.name)) {
+    } else if (!isDnsSubdomain(p.name)) {
       this.add(
         'metadata.name',
-        `${quote(p.name)} is not a DNS-1123 subdomain of at most ${maxSubdomain} characters`,
+        `${quote(p.name)} is not a DNS-1123 subdomain of at most ${MAX_DNS_SUBDOMAIN_LENGTH} characters`,
       );
     }
     if (p.namespace !== undefined && p.namespace !== '' && !isDnsLabel(p.namespace)) {
@@ -154,7 +151,7 @@ class Violations {
     if (!isDnsLabel(s.name)) {
       this.add(
         `${path}.name`,
-        `${quote(s.name)} must match ${dnsLabel.source} and be at most ${maxNameLength} characters`,
+        `${quote(s.name)} must match ${DNS_LABEL_PATTERN.source} and be at most ${MAX_DNS_LABEL_LENGTH} characters`,
       );
     }
     if (s.image === '') this.add(`${path}.image`, 'is required');

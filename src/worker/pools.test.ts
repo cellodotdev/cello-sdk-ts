@@ -179,6 +179,15 @@ describe('managed worker queue scope', () => {
     await started.stop();
   });
 
+  it('registers the scope option', async () => {
+    const orchestrator = new FakeOrchestrator();
+    const scope = { namespace: 'shop', pipeline: 'orders' };
+    const started = startWorker(orchestrator, { scope }, (w) => w.register(noop('a')));
+    await until(() => orchestrator.registrations().length === 1);
+    expect(registrationBody(orchestrator)['scope']).toEqual(scope);
+    await started.stop();
+  });
+
   it('sends no scope when neither variable is set', async () => {
     const orchestrator = new FakeOrchestrator();
     const started = startWorker(orchestrator, {}, (w) => w.register(noop('a')));

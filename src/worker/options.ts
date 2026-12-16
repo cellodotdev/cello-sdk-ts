@@ -1,5 +1,6 @@
 import { hostname } from 'node:os';
 import { type CredentialSource, credentialsFromEnv } from '../credentials.js';
+import { isDnsLabel, isDnsSubdomain } from '../dns.js';
 import { type Logger, jsonLogger } from '../logger.js';
 import { parseBaseUrl } from '../transport.js';
 import type { TaskContext } from './define.js';
@@ -49,6 +50,11 @@ export interface RetryPolicy {
 export interface WorkerOptions {
   /** Default: `CELLO_ORCHESTRATOR_URL`. */
   baseUrl?: string;
+  /**
+   * Restricts the worker to the queue of one pipeline; every registration sends it.
+   * `CELLO_WORKER_NAMESPACE` and `CELLO_WORKER_PIPELINE` together override it.
+   */
+  scope?: QueueScope;
   /** Default: the host name, `worker` when that is empty. */
   name?: string;
   /**
@@ -144,15 +150,33 @@ export interface QueueScope {
   pipeline: string;
 }
 
-/** Reads the queue scope; both variables or neither. */
-export function resolveScope(env: NodeJS.ProcessEnv): QueueScope | undefined {
-  const namespace = env[scopeNamespaceEnv] ?? '';
-  const pipeline = env[scopePipelineEnv] ?? '';
-  if (namespace === '' && pipeline === '') return undefined;
-  if (namespace === '' || pipeline === '') {
+/**
+ * Picks the queue scope: the two variables together win over the option; one without the other
+ * is an error. The chosen scope must be what the orchestrator accepts at registration.
+ */
+export function resolveScope(
+  option: QueueScope | undefined,
+  env: NodeJS.ProcessEnv,
+): QueueScope | undefined {
+  const namespaceFromEnv = env[scopeNamespaceEnv] ?? '';
+  const pipelineFromEnv = env[scopePipelineEnv] ?? '';
+  if ((namespaceFromEnv === '') !== (pipelineFromEnv === '')) {
     throw new Error(`worker: ${scopeNamespaceEnv} and ${scopePipelineEnv} must be set together`);
   }
-  return { namespace, pipeline };
+  const scope =
+    namespaceFromEnv === '' ? option : { namespace: namespaceFromEnv, pipeline: pipelineFromEnv };
+  if (scope === undefined) return undefined;
+  if (!isDnsLabel(scope.namespace)) {
+    throw new Error(
+      `worker: scope namespace ${JSON.stringify(scope.namespace)} is not a DNS-1123 label`,
+    );
+  }
+  if (!isDnsSubdomain(scope.pipeline)) {
+    throw new Error(
+      `worker: scope pipeline ${JSON.stringify(scope.pipeline)} is not a DNS-1123 subdomain`,
+    );
+  }
+  return { namespace: scope.namespace, pipeline: scope.pipeline };
 }
 
 /** Applies `CELLO_WORKER_DRAIN_TIMEOUT_SECONDS` over the option and returns milliseconds. */
@@ -216,7 +240,7 @@ export function resolveOptions(options: WorkerOptions): ResolvedOptions {
   if (lifecycle === 'single-task' && capacity !== 1) {
     throw new Error('worker: single-task lifecycle requires capacity 1');
   }
-  const scope = resolveScope(process.env);
+  const scope = resolveScope(options.scope, process.env);
   const drainTimeoutMs = resolveDrainTimeoutMs(
     options.drainTimeoutMs ?? defaultDrainTimeoutMs,
     process.env,
