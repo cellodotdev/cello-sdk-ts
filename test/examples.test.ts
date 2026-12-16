@@ -5,6 +5,7 @@ import { assertFailed, assertSucceeded, runTask } from '@cellodotdev/cello-sdk/t
 import { triggerWelcome } from '../examples/client/trigger.ts';
 import { greet } from '../examples/hello/greet.ts';
 import { pipelines } from '../examples/pipelines/pipelines.ts';
+import { shout } from '../examples/single-task/shout.ts';
 
 describe('examples', () => {
   it('renders the example pipelines to the checked-in manifest', async () => {
@@ -17,6 +18,11 @@ describe('examples', () => {
     const result = await runTask(greet, { input: { name: 'ada' } });
     expect(assertSucceeded(result)).toEqual({ greeting: 'hello ada' });
     assertFailed(await runTask(greet, { input: { name: '' } }), { retryable: false });
+  });
+
+  it('runs the single-task worker task', async () => {
+    const result = await runTask(shout, { input: { text: 'hello' } });
+    expect(assertSucceeded(result)).toEqual({ text: 'HELLO' });
   });
 
   it('triggers and waits for a run', async () => {

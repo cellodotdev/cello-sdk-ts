@@ -50,7 +50,7 @@ process.exit(await runWorker({}, (worker) => worker.register(greet)));
 
 ## Single-task workers and exit codes
 
-`lifecycle: 'single-task'` is for Kubernetes Jobs: the worker needs capacity 1 and no `concurrency`, handles one task, and ends after the orchestrator accepted its result, without deregistering (the orchestrator already removed it). `run` resolves for a succeeded task and rejects with a `TaskFailedError` (`retryable`: `false` only for a failure that asked for no retry) otherwise. A lost session rejects with `SessionLostError`; a shutdown before the result rejects with `ShutdownError`.
+`lifecycle: 'single-task'` is for Kubernetes Jobs (a complete worker is [`examples/single-task`](examples/single-task)): the worker needs capacity 1 and no `concurrency`, handles one task, and ends after the orchestrator accepted its result, without deregistering (the orchestrator already removed it). `run` resolves for a succeeded task and rejects with a `TaskFailedError` (`retryable`: `false` only for a failure that asked for no retry) otherwise. A lost session rejects with `SessionLostError`; a shutdown before the result rejects with `ShutdownError`.
 
 `exitCode(error)` and `runWorker` map the outcome to a process status:
 
@@ -142,7 +142,7 @@ const pipelines: Pipeline[] = [
 process.exitCode = await pipelineMain(pipelines);
 ```
 
-Generate manifests with a script that calls `pipelineMain` (a complete one is [`examples/pipelines`](examples/pipelines)):
+Generate manifests with a script that calls `pipelineMain` (a complete one is [`examples/pipelines`](examples/pipelines), which also declares a Job-mode stage, `shout`, served by the single-task worker of [`examples/single-task`](examples/single-task)):
 
 ```sh
 node examples/pipelines/main.ts                     # print all documents to stdout

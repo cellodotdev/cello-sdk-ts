@@ -30,4 +30,20 @@ export const pipelines: Pipeline[] = [
       },
     ],
   },
+  {
+    name: 'shout',
+    namespace: 'default',
+    runTimeout: '5m',
+    stages: [
+      {
+        name: 'shout',
+        image: 'ghcr.io/cellodotdev/shout:0.1.0',
+        command: ['/app/shout'],
+        maxParallel: 2,
+        timeout: '1m',
+        // One pod per task, at most two at a time; the image's worker is examples/single-task.
+        worker: { mode: 'Job', capacity: 1 },
+      },
+    ],
+  },
 ];

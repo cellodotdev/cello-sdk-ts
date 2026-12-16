@@ -6,6 +6,7 @@ All notable changes to this package are recorded here, following [Keep a Changel
 
 ### Added
 
+- Examples: `examples/single-task`, a worker for a Job-mode stage, and a `shout` pipeline with a Job-mode stage in `examples/pipelines`.
 - `currentTask()` returns the `TaskContext` of the handler that runs in the current asynchronous call chain, for code below a handler that is not passed `ctx`; `undefined` outside a handler.
 - Client: `getPipeline`, `listQueues`, `listRunEvents`, `listRunTasks`, `retryRun`, `listAuditRecords`, `enqueueTask`, `getTask` and `listWorkers`, with their types (`PipelineDetail`, `Queue`, `RunEvent`, `RunTask`, `AuditRecord`, `TaskInfo`, `WorkerInfo`, …). A key or trace header of `triggerRun` that cannot be a header value is rejected before the request is sent. The client is checked against the OpenAPI files of the pinned cello version, which `scripts/pin-cello.sh` now copies and checks.
 - Pipelines: the full stage `worker` block of the CRD. `StageWorker` gains `mode` (`Deployment` or `Job`), `env`, `envFrom`, `resources`, `serviceAccountName`, `imagePullSecrets`, `nodeSelector`, `tolerations`, `terminationGracePeriodSeconds`, `podLabels`, `podAnnotations`, `podSecurityContext` and `securityContext`, with the core/v1 types they use; `replicas` is optional (not allowed with mode `Job`). `validatePipeline` checks the new fields as cello's Rust SDK does, and `pipelineWarnings` and `pipelineMain` report the deprecated `fanOut: PerAvailableWorker`.
