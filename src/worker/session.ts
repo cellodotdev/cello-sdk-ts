@@ -18,6 +18,7 @@ import {
   TaskFailedError,
   TaskStoppedError,
 } from './causes.js';
+import { taskStorage } from './current.js';
 import { type TaskContext, type TaskDefinition, runDefinition } from './define.js';
 import { NonRetryableError } from './outcome.js';
 import type { ResolvedOptions, RetryPolicy, TaskStatus } from './options.js';
@@ -629,13 +630,15 @@ class Session {
     if (definition === undefined) return { error: new Error(`no handler for task ${task.name}`) };
     const ctx: TaskContext = { task, signal: entry.signal, logger: this.taskLog(task) };
     // The first interceptor is the outermost, so wrap from the last.
-    let chain = (current: TaskContext): Promise<unknown> => runDefinition(definition, current);
+    let chain = (current: TaskContext): Promise<unknown> =>
+      taskStorage.run(current, () => runDefinition(definition, current));
     for (const intercept of [...this.options.interceptors].reverse()) {
       const next = chain;
       chain = async (current) => intercept(current, next);
     }
     try {
-      return { output: await chain(ctx) };
+      // Interceptors see the original context; the handler sees the one they pass on.
+      return { output: await taskStorage.run(ctx, () => chain(ctx)) };
     } catch (error) {
       return { error: toError(error) };
     }

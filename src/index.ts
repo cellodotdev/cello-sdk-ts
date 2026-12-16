@@ -91,5 +91,6 @@ export type {
 export type { InferSchema, Schema } from './worker/schema.js';
 export type { StandardSchemaV1, StandardTypedV1 } from './worker/standard-schema.js';
 export type { Task } from './worker/task.js';
+export { currentTask } from './worker/current.js';
 export { ExitCode, exitCode, runWorker, shutdownSignal } from './worker/entry.js';
 export { type RegisterOptions, Worker } from './worker/worker.js';
