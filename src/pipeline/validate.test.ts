@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { Pipeline, Stage } from './types.js';
-import { validatePipeline } from './validate.js';
+import type { Pipeline, Stage, StageWorker } from './types.js';
+import { pipelineWarnings, validatePipeline } from './validate.js';
 
 const validBase = (): Pipeline => ({
   name: 'demo',
@@ -16,6 +16,8 @@ const withStage =
   };
 
 const first = (p: Pipeline): Stage => p.stages[0] as Stage;
+
+const deployment: StageWorker = { replicas: { min: 1, max: 2 } };
 
 describe('validatePipeline', () => {
   const cases: [name: string, edit: (p: Pipeline) => void, want?: string][] = [
@@ -264,6 +266,240 @@ describe('validatePipeline', () => {
     ],
     ['worker min zero is valid', (p) => (first(p).worker = { replicas: { min: 0, max: 1 } })],
     [
+      'worker mode unknown',
+      (p) => (first(p).worker = { mode: 'Pod' as 'Job', replicas: { min: 1, max: 1 } }),
+      'spec.stages[0].worker.mode: "Pod" is not Deployment or Job',
+    ],
+    [
+      'worker without replicas needs mode Job',
+      (p) => (first(p).worker = {}),
+      'spec.stages[0].worker.replicas: is required with mode Deployment',
+    ],
+    [
+      'job stage with replicas',
+      (p) => {
+        first(p).maxParallel = 1;
+        first(p).worker = { mode: 'Job', replicas: { min: 1, max: 1 } };
+      },
+      'spec.stages[0].worker.replicas: is not allowed with mode Job',
+    ],
+    [
+      'job stage with capacity 2',
+      (p) => {
+        first(p).maxParallel = 1;
+        first(p).worker = { mode: 'Job', capacity: 2 };
+      },
+      'spec.stages[0].worker.capacity: must be 1 with mode Job',
+    ],
+    [
+      'job stage without maxParallel',
+      (p) => (first(p).worker = { mode: 'Job' }),
+      'spec.stages[0].maxParallel: is required with worker mode Job',
+    ],
+    [
+      'job stage is valid',
+      (p) => {
+        first(p).maxParallel = 2;
+        first(p).worker = { mode: 'Job', capacity: 1, terminationGracePeriodSeconds: 60 };
+      },
+    ],
+    [
+      'service account not a subdomain',
+      (p) => (first(p).worker = { ...deployment, serviceAccountName: 'Data_Worker' }),
+      'worker.serviceAccountName: "Data_Worker" is not a DNS-1123 subdomain of at most 253 characters',
+    ],
+    [
+      'image pull secret not a subdomain',
+      (p) =>
+        (first(p).worker = { ...deployment, imagePullSecrets: [{ name: 'ok' }, { name: 'A' }] }),
+      'worker.imagePullSecrets[1].name: "A" is not a DNS-1123 subdomain',
+    ],
+    [
+      'termination grace period negative',
+      (p) => (first(p).worker = { ...deployment, terminationGracePeriodSeconds: -1 }),
+      'worker.terminationGracePeriodSeconds: must be 0 or more, is -1',
+    ],
+    [
+      'pod label key invalid',
+      (p) => (first(p).worker = { ...deployment, podLabels: { '-bad': 'x' } }),
+      'worker.podLabels[-bad]: the key is not a Kubernetes qualified name',
+    ],
+    [
+      'pod annotation key invalid',
+      (p) => (first(p).worker = { ...deployment, podAnnotations: { 'a b': 'x' } }),
+      'worker.podAnnotations[a b]: the key is not a Kubernetes qualified name',
+    ],
+    [
+      'toleration seconds fractional',
+      (p) => (first(p).worker = { ...deployment, tolerations: [{ tolerationSeconds: 1.5 }] }),
+      'worker.tolerations[0].tolerationSeconds: must be an integer, is 1.5',
+    ],
+    [
+      'pod security context numbers fractional',
+      (p) =>
+        (first(p).worker = {
+          ...deployment,
+          podSecurityContext: { runAsUser: 1.5, supplementalGroups: [1, 2.5] },
+        }),
+      'worker.podSecurityContext.supplementalGroups[1]: must be an integer, is 2.5',
+    ],
+    [
+      'security context run as group fractional',
+      (p) => (first(p).worker = { ...deployment, securityContext: { runAsGroup: 0.5 } }),
+      'worker.securityContext.runAsGroup: must be an integer, is 0.5',
+    ],
+    [
+      'env name required',
+      (p) => (first(p).worker = { ...deployment, env: [{ name: '', value: 'x' }] }),
+      'worker.env[0].name: is required',
+    ],
+    [
+      'env name reserved',
+      (p) => (first(p).worker = { ...deployment, env: [{ name: 'CELLO_TOKEN', value: 'x' }] }),
+      'worker.env[0].name: "CELLO_TOKEN" starts with CELLO_, which is reserved for the variables the orchestrator sets',
+    ],
+    [
+      'env name with equals sign',
+      (p) => (first(p).worker = { ...deployment, env: [{ name: 'A=B', value: 'x' }] }),
+      `worker.env[0].name: "A=B" must be printable ASCII without '='`,
+    ],
+    [
+      'env value and valueFrom',
+      (p) =>
+        (first(p).worker = {
+          ...deployment,
+          env: [{ name: 'A', value: 'x', valueFrom: { secretKeyRef: { name: 's', key: 'k' } } }],
+        }),
+      'worker.env[0].valueFrom: is not allowed when value is set',
+    ],
+    [
+      'valueFrom with no source',
+      (p) => (first(p).worker = { ...deployment, env: [{ name: 'A', valueFrom: {} }] }),
+      'worker.env[0].valueFrom: sets none of secretKeyRef, configMapKeyRef, fieldRef, resourceFieldRef and fileKeyRef',
+    ],
+    [
+      'valueFrom with two sources',
+      (p) =>
+        (first(p).worker = {
+          ...deployment,
+          env: [
+            {
+              name: 'A',
+              valueFrom: {
+                secretKeyRef: { name: 's', key: 'k' },
+                fieldRef: { fieldPath: 'metadata.name' },
+              },
+            },
+          ],
+        }),
+      'worker.env[0].valueFrom: sets more than one of secretKeyRef, configMapKeyRef, fieldRef, resourceFieldRef and fileKeyRef',
+    ],
+    [
+      'key selector with an invalid key',
+      (p) =>
+        (first(p).worker = {
+          ...deployment,
+          env: [{ name: 'A', valueFrom: { configMapKeyRef: { name: 'c', key: '..x' } } }],
+        }),
+      'worker.env[0].valueFrom.configMapKeyRef.key: "..x" is not a Secret or ConfigMap key',
+    ],
+    [
+      'field path unsupported',
+      (p) =>
+        (first(p).worker = {
+          ...deployment,
+          env: [{ name: 'A', valueFrom: { fieldRef: { fieldPath: 'spec.containers' } } }],
+        }),
+      'worker.env[0].valueFrom.fieldRef.fieldPath: "spec.containers" is not a supported pod field',
+    ],
+    [
+      'field path of a label is valid',
+      (p) =>
+        (first(p).worker = {
+          ...deployment,
+          env: [{ name: 'A', valueFrom: { fieldRef: { fieldPath: "metadata.labels['app']" } } }],
+        }),
+    ],
+    [
+      'resource field unsupported',
+      (p) =>
+        (first(p).worker = {
+          ...deployment,
+          env: [{ name: 'A', valueFrom: { resourceFieldRef: { resource: 'limits.gpu' } } }],
+        }),
+      'worker.env[0].valueFrom.resourceFieldRef.resource: "limits.gpu" is not one of',
+    ],
+    [
+      'cpu divisor unsupported',
+      (p) =>
+        (first(p).worker = {
+          ...deployment,
+          env: [
+            {
+              name: 'A',
+              valueFrom: { resourceFieldRef: { resource: 'limits.cpu', divisor: '2' } },
+            },
+          ],
+        }),
+      'worker.env[0].valueFrom.resourceFieldRef.divisor: "2" is not supported with limits.cpu; use 1m or 1',
+    ],
+    [
+      'byte divisor unsupported',
+      (p) =>
+        (first(p).worker = {
+          ...deployment,
+          env: [
+            {
+              name: 'A',
+              valueFrom: { resourceFieldRef: { resource: 'limits.memory', divisor: '5Mi' } },
+            },
+          ],
+        }),
+      'worker.env[0].valueFrom.resourceFieldRef.divisor: "5Mi" is not supported with limits.memory',
+    ],
+    [
+      'file key selector without a volume',
+      (p) =>
+        (first(p).worker = {
+          ...deployment,
+          env: [
+            {
+              name: 'A',
+              valueFrom: { fileKeyRef: { key: 'k', path: 'p', volumeName: '' } },
+            },
+          ],
+        }),
+      'worker.env[0].valueFrom.fileKeyRef.volumeName: is required',
+    ],
+    [
+      'envFrom with no source',
+      (p) => (first(p).worker = { ...deployment, envFrom: [{}] }),
+      'worker.envFrom[0]: sets neither secretRef nor configMapRef',
+    ],
+    [
+      'envFrom with both sources',
+      (p) =>
+        (first(p).worker = {
+          ...deployment,
+          envFrom: [{ secretRef: { name: 's' }, configMapRef: { name: 'c' } }],
+        }),
+      'worker.envFrom[0]: sets both secretRef and configMapRef',
+    ],
+    [
+      'envFrom prefix reserved',
+      (p) =>
+        (first(p).worker = {
+          ...deployment,
+          envFrom: [{ prefix: 'CELLO_', secretRef: { name: 's' } }],
+        }),
+      'worker.envFrom[0].prefix: "CELLO_" starts with CELLO_',
+    ],
+    [
+      'envFrom source name invalid',
+      (p) => (first(p).worker = { ...deployment, envFrom: [{ secretRef: { name: 'S' } }] }),
+      'worker.envFrom[0].secretRef.name: "S" is not a DNS-1123 subdomain',
+    ],
+    [
       'image with a lone surrogate',
       (p) => (first(p).image = 'a\ud800b'),
       'spec.stages[0].image: contains a lone surrogate',
@@ -345,5 +581,22 @@ describe('label and annotation rules', () => {
     const problems = validatePipeline(p).join('\n');
     if (wantPath === undefined) expect(problems).toBe('');
     else expect(problems).toContain(wantPath);
+  });
+});
+
+describe('pipelineWarnings', () => {
+  it('names a PerAvailableWorker stage and does not fail validation', () => {
+    const p = validBase();
+    p.stages.push({ name: 'batch', image: 'x', fanOut: 'PerAvailableWorker' });
+    expect(pipelineWarnings(p)).toEqual([
+      'pipeline: demo: spec.stages[1].fanOut: PerAvailableWorker is deprecated; use PerItem with maxParallel',
+    ]);
+    expect(validatePipeline(p)).toEqual([]);
+  });
+
+  it('has nothing to say about PerItem', () => {
+    const p = validBase();
+    p.stages.push({ name: 'batch', image: 'x', fanOut: 'PerItem' });
+    expect(pipelineWarnings(p)).toEqual([]);
   });
 });

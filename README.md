@@ -133,46 +133,65 @@ node examples/pipelines/main.ts -o deploy/pipelines # write one <namespace>.<nam
 
 Each row is one TypeScript field. Paths are manifest paths; `[]` marks a list item. Optional fields are omitted from the manifest when they are `undefined` (or, for `suspend`, `false`, and for `labels`, `annotations` and `command`, empty).
 
-| Interface        | Field               | Manifest path                           | Omitted when                |
-| ---------------- | ------------------- | --------------------------------------- | --------------------------- |
-| `Pipeline`       | `name`              | `metadata.name`                         | never (required)            |
-| `Pipeline`       | `namespace`         | `metadata.namespace`                    | absent or empty             |
-| `Pipeline`       | `labels`            | `metadata.labels`                       | no entries                  |
-| `Pipeline`       | `annotations`       | `metadata.annotations`                  | no entries                  |
-| `Pipeline`       | `schedule`          | `spec.schedule`                         | absent or empty             |
-| `Pipeline`       | `suspend`           | `spec.suspend`                          | absent or `false`           |
-| `Pipeline`       | `historyLimit`      | `spec.historyLimit`                     | absent                      |
-| `HistoryLimit`   | `succeeded`         | `spec.historyLimit.succeeded`           | absent                      |
-| `HistoryLimit`   | `failed`            | `spec.historyLimit.failed`              | absent                      |
-| `Pipeline`       | `concurrencyPolicy` | `spec.concurrencyPolicy`                | absent                      |
-| `Pipeline`       | `runTimeout`        | `spec.runTimeout`                       | absent                      |
-| `Pipeline`       | `stages`            | `spec.stages[]`                         | never (1 to 64 stages)      |
-| `Stage`          | `name`              | `spec.stages[].name`                    | never (required)            |
-| `Stage`          | `image`             | `spec.stages[].image`                   | never (required)            |
-| `Stage`          | `command`           | `spec.stages[].command`                 | no entries                  |
-| `Stage`          | `fanOut`            | `spec.stages[].fanOut`                  | absent                      |
-| `Stage`          | `batchSize`         | `spec.stages[].batchSize`               | absent                      |
-| `Stage`          | `maxParallel`       | `spec.stages[].maxParallel`             | absent                      |
-| `Stage`          | `retry`             | `spec.stages[].retry`                   | absent                      |
-| `Retry`          | `maxAttempts`       | `spec.stages[].retry.maxAttempts`       | never when `retry` is set   |
-| `Retry`          | `backoff`           | `spec.stages[].retry.backoff`           | absent                      |
-| `Backoff`        | `type`              | `spec.stages[].retry.backoff.type`      | never when `backoff` is set |
-| `Backoff`        | `initial`           | `spec.stages[].retry.backoff.initial`   | never when `backoff` is set |
-| `Backoff`        | `max`               | `spec.stages[].retry.backoff.max`       | absent                      |
-| `Stage`          | `failurePolicy`     | `spec.stages[].failurePolicy`           | absent                      |
-| `Stage`          | `maxFailedPercent`  | `spec.stages[].maxFailedPercent`        | absent                      |
-| `Stage`          | `rateLimit`         | `spec.stages[].rateLimit`               | absent                      |
-| `RateLimit`      | `max`               | `spec.stages[].rateLimit.max`           | absent                      |
-| `RateLimit`      | `period`            | `spec.stages[].rateLimit.period`        | absent                      |
-| `RateLimit`      | `pause`             | `spec.stages[].rateLimit.pause`         | absent                      |
-| `RateLimitPause` | `initial`           | `spec.stages[].rateLimit.pause.initial` | never when `pause` is set   |
-| `RateLimitPause` | `max`               | `spec.stages[].rateLimit.pause.max`     | never when `pause` is set   |
-| `Stage`          | `timeout`           | `spec.stages[].timeout`                 | absent                      |
-| `Stage`          | `worker`            | `spec.stages[].worker`                  | absent                      |
-| `StageWorker`    | `replicas`          | `spec.stages[].worker.replicas`         | never when `worker` is set  |
-| `StageWorker`    | `replicas.min`      | `spec.stages[].worker.replicas.min`     | never (always written)      |
-| `StageWorker`    | `replicas.max`      | `spec.stages[].worker.replicas.max`     | never (always written)      |
-| `StageWorker`    | `capacity`          | `spec.stages[].worker.capacity`         | absent                      |
+| Interface        | Field                           | Manifest path                                        | Omitted when                                                     |
+| ---------------- | ------------------------------- | ---------------------------------------------------- | ---------------------------------------------------------------- |
+| `Pipeline`       | `name`                          | `metadata.name`                                      | never (required)                                                 |
+| `Pipeline`       | `namespace`                     | `metadata.namespace`                                 | absent or empty                                                  |
+| `Pipeline`       | `labels`                        | `metadata.labels`                                    | no entries                                                       |
+| `Pipeline`       | `annotations`                   | `metadata.annotations`                               | no entries                                                       |
+| `Pipeline`       | `schedule`                      | `spec.schedule`                                      | absent or empty                                                  |
+| `Pipeline`       | `suspend`                       | `spec.suspend`                                       | absent or `false`                                                |
+| `Pipeline`       | `historyLimit`                  | `spec.historyLimit`                                  | absent                                                           |
+| `HistoryLimit`   | `succeeded`                     | `spec.historyLimit.succeeded`                        | absent                                                           |
+| `HistoryLimit`   | `failed`                        | `spec.historyLimit.failed`                           | absent                                                           |
+| `Pipeline`       | `concurrencyPolicy`             | `spec.concurrencyPolicy`                             | absent                                                           |
+| `Pipeline`       | `runTimeout`                    | `spec.runTimeout`                                    | absent                                                           |
+| `Pipeline`       | `stages`                        | `spec.stages[]`                                      | never (1 to 64 stages)                                           |
+| `Stage`          | `name`                          | `spec.stages[].name`                                 | never (required)                                                 |
+| `Stage`          | `image`                         | `spec.stages[].image`                                | never (required)                                                 |
+| `Stage`          | `command`                       | `spec.stages[].command`                              | no entries                                                       |
+| `Stage`          | `fanOut`                        | `spec.stages[].fanOut`                               | absent                                                           |
+| `Stage`          | `batchSize`                     | `spec.stages[].batchSize`                            | absent                                                           |
+| `Stage`          | `maxParallel`                   | `spec.stages[].maxParallel`                          | absent                                                           |
+| `Stage`          | `retry`                         | `spec.stages[].retry`                                | absent                                                           |
+| `Retry`          | `maxAttempts`                   | `spec.stages[].retry.maxAttempts`                    | never when `retry` is set                                        |
+| `Retry`          | `backoff`                       | `spec.stages[].retry.backoff`                        | absent                                                           |
+| `Backoff`        | `type`                          | `spec.stages[].retry.backoff.type`                   | never when `backoff` is set                                      |
+| `Backoff`        | `initial`                       | `spec.stages[].retry.backoff.initial`                | never when `backoff` is set                                      |
+| `Backoff`        | `max`                           | `spec.stages[].retry.backoff.max`                    | absent                                                           |
+| `Stage`          | `failurePolicy`                 | `spec.stages[].failurePolicy`                        | absent                                                           |
+| `Stage`          | `maxFailedPercent`              | `spec.stages[].maxFailedPercent`                     | absent                                                           |
+| `Stage`          | `rateLimit`                     | `spec.stages[].rateLimit`                            | absent                                                           |
+| `RateLimit`      | `max`                           | `spec.stages[].rateLimit.max`                        | absent                                                           |
+| `RateLimit`      | `period`                        | `spec.stages[].rateLimit.period`                     | absent                                                           |
+| `RateLimit`      | `pause`                         | `spec.stages[].rateLimit.pause`                      | absent                                                           |
+| `RateLimitPause` | `initial`                       | `spec.stages[].rateLimit.pause.initial`              | never when `pause` is set                                        |
+| `RateLimitPause` | `max`                           | `spec.stages[].rateLimit.pause.max`                  | never when `pause` is set                                        |
+| `Stage`          | `timeout`                       | `spec.stages[].timeout`                              | absent                                                           |
+| `Stage`          | `worker`                        | `spec.stages[].worker`                               | absent                                                           |
+| `StageWorker`    | `mode`                          | `spec.stages[].worker.mode`                          | absent                                                           |
+| `StageWorker`    | `replicas`                      | `spec.stages[].worker.replicas`                      | absent (required with mode `Deployment`, not allowed with `Job`) |
+| `StageWorker`    | `replicas.min`                  | `spec.stages[].worker.replicas.min`                  | never when `replicas` is set                                     |
+| `StageWorker`    | `replicas.max`                  | `spec.stages[].worker.replicas.max`                  | never when `replicas` is set                                     |
+| `StageWorker`    | `capacity`                      | `spec.stages[].worker.capacity`                      | absent                                                           |
+| `StageWorker`    | `env`                           | `spec.stages[].worker.env[]`                         | no entries                                                       |
+| `StageWorker`    | `envFrom`                       | `spec.stages[].worker.envFrom[]`                     | no entries                                                       |
+| `StageWorker`    | `resources`                     | `spec.stages[].worker.resources`                     | empty                                                            |
+| `StageWorker`    | `serviceAccountName`            | `spec.stages[].worker.serviceAccountName`            | absent                                                           |
+| `StageWorker`    | `imagePullSecrets`              | `spec.stages[].worker.imagePullSecrets[]`            | no entries                                                       |
+| `StageWorker`    | `nodeSelector`                  | `spec.stages[].worker.nodeSelector`                  | no entries                                                       |
+| `StageWorker`    | `tolerations`                   | `spec.stages[].worker.tolerations[]`                 | no entries                                                       |
+| `StageWorker`    | `terminationGracePeriodSeconds` | `spec.stages[].worker.terminationGracePeriodSeconds` | absent                                                           |
+| `StageWorker`    | `podLabels`                     | `spec.stages[].worker.podLabels`                     | no entries                                                       |
+| `StageWorker`    | `podAnnotations`                | `spec.stages[].worker.podAnnotations`                | no entries                                                       |
+| `StageWorker`    | `podSecurityContext`            | `spec.stages[].worker.podSecurityContext`            | empty                                                            |
+| `StageWorker`    | `securityContext`               | `spec.stages[].worker.securityContext`               | empty                                                            |
+
+The core/v1 objects inside `worker` (`env`, `envFrom`, `resources`, the tolerations and the two security contexts) are the interfaces of `@cellodotdev/cello-sdk/pipeline` that mirror the CRD field for field; their fields are written in the CRD's alphabetical order, and a boolean that is set is written even when it is `false`.
+
+**Managed stages.** A stage with `worker` is run by the orchestrator. With the default mode `Deployment` the pool follows the queue between `replicas.min` and `replicas.max`; with `mode: 'Job'` the orchestrator starts one Job, and so one pod, per queued task, at most `maxParallel` at a time (`maxParallel` is required, `capacity` must be 1, `replicas` is not allowed, and the image's worker registers with the `single-task` lifecycle). The orchestrator hardens the pods by default (non-root, a read-only root filesystem, no capabilities); `podSecurityContext` and `securityContext` replace those defaults, they are not merged with them. Variable names in `env` and prefixes in `envFrom` that start with `CELLO_` are rejected, because the orchestrator sets those itself.
+
+`fanOut: 'PerAvailableWorker'` is deprecated in cello (ADR-0005): the batch count depends on which workers are registered when the stage is queued. Use `PerItem` with `maxParallel`. `pipelineWarnings(pipeline)` lists such stages, and `pipelineMain` prints each as `warning: …` on standard error without changing the exit status.
 
 Durations (`runTimeout`, `timeout`, `backoff.initial`, `backoff.max`, `period`, `pause.initial`, `pause.max`) are strings in Go's duration syntax, for example `"30s"`, `"5m"` or `"1h30m"`: at least one second and at most 32 characters. They are written to the manifest as given. `Stage.worker` needs a cello whose CRD has the stage `worker` block (every public release does).
 

@@ -36,29 +36,6 @@ function createManifest(pipeline: Pipeline) {
   );
 }
 
-/** The stage schema properties of the installed CRD's v1alpha1 version. */
-function installedStageProperties(): Record<string, unknown> {
-  const { status, stdout, stderr } = kubectl(['get', 'crd', 'pipelines.cello.dev', '-o', 'json']);
-  if (status !== 0) throw new Error(`read the installed CRD: ${stderr}`);
-  const crd = JSON.parse(stdout) as {
-    spec: {
-      versions: {
-        name: string;
-        schema: {
-          openAPIV3Schema: {
-            properties: {
-              spec: { properties: { stages: { items: { properties: Record<string, unknown> } } } };
-            };
-          };
-        };
-      }[];
-    };
-  };
-  const version = crd.spec.versions.find((v) => v.name === 'v1alpha1');
-  if (version === undefined) throw new Error('the installed CRD has no v1alpha1 version');
-  return version.schema.openAPIV3Schema.properties.spec.properties.stages.items.properties;
-}
-
 const cases: [name: string, pipeline: Pipeline][] = [
   [
     'every field set',
@@ -152,6 +129,138 @@ const cases: [name: string, pipeline: Pipeline][] = [
       ],
     },
   ],
+  [
+    'every worker field',
+    {
+      name: 'every-worker-field',
+      namespace: 'default',
+      stages: [
+        {
+          name: 'enrich',
+          image: 'example.com/enrich:1',
+          worker: {
+            mode: 'Deployment',
+            replicas: { min: 0, max: 5 },
+            capacity: 4,
+            env: [
+              { name: 'LOG_LEVEL', value: 'info' },
+              { name: 'GREETING', value: 'hello $(LOG_LEVEL)' },
+              {
+                name: 'API_TOKEN',
+                valueFrom: { secretKeyRef: { name: 'api-credentials', key: 'token' } },
+              },
+              {
+                name: 'REGION',
+                valueFrom: {
+                  configMapKeyRef: { name: 'settings', key: 'region', optional: true },
+                },
+              },
+              {
+                name: 'POD_NAME',
+                valueFrom: { fieldRef: { apiVersion: 'v1', fieldPath: 'metadata.name' } },
+              },
+              {
+                name: 'MEMORY_LIMIT_MI',
+                valueFrom: {
+                  resourceFieldRef: {
+                    containerName: 'worker',
+                    divisor: '1Mi',
+                    resource: 'limits.memory',
+                  },
+                },
+              },
+              {
+                name: 'CLIENT_CERT',
+                valueFrom: {
+                  fileKeyRef: {
+                    key: 'CERT',
+                    optional: false,
+                    path: 'certs.env',
+                    volumeName: 'certs',
+                  },
+                },
+              },
+            ],
+            envFrom: [
+              { prefix: 'APP_', secretRef: { name: 'app-settings' } },
+              { configMapRef: { name: 'app-config', optional: true } },
+            ],
+            resources: {
+              claims: [{ name: 'gpu', request: 'gpu-0' }],
+              limits: { cpu: '1', memory: '512Mi' },
+              requests: { cpu: '250m', memory: '256Mi' },
+            },
+            serviceAccountName: 'data-worker',
+            imagePullSecrets: [{ name: 'registry-credentials' }],
+            nodeSelector: { 'kubernetes.io/os': 'linux' },
+            tolerations: [
+              {
+                effect: 'NoSchedule',
+                key: 'dedicated',
+                operator: 'Equal',
+                tolerationSeconds: 300,
+                value: 'data',
+              },
+            ],
+            terminationGracePeriodSeconds: 45,
+            podLabels: { team: 'data' },
+            podAnnotations: { 'example.com/note': 'hello' },
+            podSecurityContext: {
+              appArmorProfile: { type: 'RuntimeDefault' },
+              fsGroup: 65532,
+              fsGroupChangePolicy: 'OnRootMismatch',
+              runAsGroup: 65532,
+              runAsNonRoot: true,
+              runAsUser: 65532,
+              seLinuxChangePolicy: 'Recursive',
+              seLinuxOptions: {
+                level: 's0:c123,c456',
+                role: 'object_r',
+                type: 'container_t',
+                user: 'system_u',
+              },
+              seccompProfile: { type: 'RuntimeDefault' },
+              supplementalGroups: [1000, 2000],
+              supplementalGroupsPolicy: 'Merge',
+              sysctls: [{ name: 'net.ipv4.ip_local_port_range', value: '32768 60999' }],
+              windowsOptions: {
+                gmsaCredentialSpecName: 'gmsa',
+                hostProcess: false,
+                runAsUserName: 'ContainerUser',
+              },
+            },
+            securityContext: {
+              allowPrivilegeEscalation: false,
+              appArmorProfile: { localhostProfile: 'profile', type: 'Localhost' },
+              capabilities: { add: ['NET_BIND_SERVICE'], drop: ['ALL'] },
+              privileged: false,
+              procMount: 'Default',
+              readOnlyRootFilesystem: true,
+              runAsGroup: 65532,
+              runAsNonRoot: true,
+              runAsUser: 65532,
+              seccompProfile: { localhostProfile: 'profiles/worker.json', type: 'Localhost' },
+            },
+          },
+        },
+      ],
+    },
+  ],
+  [
+    'job mode',
+    {
+      name: 'job-mode',
+      namespace: 'default',
+      stages: [
+        {
+          name: 'shout',
+          image: 'example.com/shout:1',
+          maxParallel: 2,
+          worker: { mode: 'Job', capacity: 1, terminationGracePeriodSeconds: 60 },
+        },
+      ],
+    },
+  ],
 ];
 
 describe('Pipeline CRD', () => {
@@ -159,29 +268,5 @@ describe('Pipeline CRD', () => {
     const { status, stderr } = createManifest(pipeline);
     expect(stderr).not.toMatch(/error/i);
     expect(status).toBe(0);
-  });
-
-  // Older pinned CRDs lack the stage worker block; this case asserts whichever behaviour the installed CRD defines.
-  it('handles the stage worker block as the pinned CRD defines it', () => {
-    const pipeline: Pipeline = {
-      name: 'worker-block',
-      namespace: 'default',
-      stages: [
-        {
-          name: 'enrich',
-          image: 'example.com/enrich:1',
-          worker: { replicas: { min: 1, max: 5 }, capacity: 4 },
-        },
-      ],
-    };
-    const { status, stderr } = createManifest(pipeline);
-    if ('worker' in installedStageProperties()) {
-      expect(stderr).toBe('');
-      expect(status).toBe(0);
-      return;
-    }
-    expect(status).not.toBe(0);
-    expect(stderr).toContain('unknown field');
-    expect(stderr).toContain('worker');
   });
 });

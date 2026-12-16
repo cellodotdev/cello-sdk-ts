@@ -6,6 +6,7 @@ All notable changes to this package are recorded here, following [Keep a Changel
 
 ### Added
 
+- Pipelines: the full stage `worker` block of the CRD. `StageWorker` gains `mode` (`Deployment` or `Job`), `env`, `envFrom`, `resources`, `serviceAccountName`, `imagePullSecrets`, `nodeSelector`, `tolerations`, `terminationGracePeriodSeconds`, `podLabels`, `podAnnotations`, `podSecurityContext` and `securityContext`, with the core/v1 types they use; `replicas` is optional (not allowed with mode `Job`). `validatePipeline` checks the new fields as cello's Rust SDK does, and `pipelineWarnings` and `pipelineMain` report the deprecated `fanOut: PerAvailableWorker`.
 - `OrchestratorError.retryAfterMs`, the `Retry-After` header in milliseconds. The worker repeats a 503 after that delay (registration, heartbeat, poll, result, upload, input fetch; a repeated 503 with the header does not use up a try), and `Client.waitRun` waits at least that long.
 - The fake orchestrator advertises `queue-scope`, validates and records the registration `scope`, and `failNext` can answer 429 and 503 with a `Retry-After` header (`FailNextOptions`).
 - `WorkerOptions.scope` sets the queue scope in code. The scope, from the option or from `CELLO_WORKER_NAMESPACE` and `CELLO_WORKER_PIPELINE`, is checked: the namespace must be a DNS-1123 label and the pipeline a DNS-1123 subdomain.

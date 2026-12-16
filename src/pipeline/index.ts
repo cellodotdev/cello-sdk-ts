@@ -7,6 +7,28 @@ export {
   writePipelines,
 } from './generate.js';
 export type {
+  AppArmorProfile,
+  Capabilities,
+  EnvFromSource,
+  EnvSource,
+  EnvVar,
+  EnvVarSource,
+  FileKeySelector,
+  KeySelector,
+  LocalObjectReference,
+  ObjectFieldSelector,
+  PodSecurityContext,
+  ResourceClaim,
+  ResourceFieldSelector,
+  ResourceRequirements,
+  SeLinuxOptions,
+  SeccompProfile,
+  SecurityContext,
+  Sysctl,
+  Toleration,
+  WindowsSecurityContextOptions,
+} from './core-v1.js';
+export type {
   Backoff,
   BackoffType,
   ConcurrencyPolicy,
@@ -20,5 +42,7 @@ export type {
   Retry,
   Stage,
   StageWorker,
+  WorkerMode,
+  WorkerReplicas,
 } from './types.js';
-export { validatePipeline } from './validate.js';
+export { pipelineWarnings, validatePipeline } from './validate.js';

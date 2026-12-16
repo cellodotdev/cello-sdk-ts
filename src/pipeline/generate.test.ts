@@ -118,6 +118,112 @@ describe('renderPipelines', () => {
     );
   });
 
+  it('writes every worker field in the CRD key order', () => {
+    const p = validBase();
+    p.stages = [
+      {
+        name: 'enrich',
+        image: 'example.com/enrich:1',
+        worker: {
+          mode: 'Deployment',
+          replicas: { min: 0, max: 2 },
+          capacity: 2,
+          env: [
+            { name: 'A', value: '1' },
+            { name: 'B', valueFrom: { secretKeyRef: { name: 's', key: 'k', optional: false } } },
+          ],
+          envFrom: [{ prefix: 'P_', secretRef: { name: 's' } }],
+          resources: { limits: { memory: '1Gi', cpu: '1' }, claims: [{ name: 'g' }] },
+          serviceAccountName: 'sa',
+          imagePullSecrets: [{ name: 'r' }],
+          nodeSelector: { 'k/o': 'l' },
+          tolerations: [{ key: 'd', tolerationSeconds: 3 }],
+          terminationGracePeriodSeconds: 0,
+          podLabels: { t: 'd' },
+          podAnnotations: { 'e.com/n': 'h' },
+          podSecurityContext: {
+            runAsNonRoot: true,
+            supplementalGroups: [1, 2],
+            sysctls: [{ name: 'n', value: 'v' }],
+          },
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ['ALL'] } },
+        },
+      },
+    ];
+    const text = renderPipelines([p]);
+    expect(text.slice(text.indexOf('      worker:'))).toBe(
+      [
+        '      worker:',
+        '        mode: "Deployment"',
+        '        replicas:',
+        '          min: 0',
+        '          max: 2',
+        '        capacity: 2',
+        '        env:',
+        '          - name: "A"',
+        '            value: "1"',
+        '          - name: "B"',
+        '            valueFrom:',
+        '              secretKeyRef:',
+        '                key: "k"',
+        '                name: "s"',
+        '                optional: false',
+        '        envFrom:',
+        '          - prefix: "P_"',
+        '            secretRef:',
+        '              name: "s"',
+        '        resources:',
+        '          claims:',
+        '            - name: "g"',
+        '          limits:',
+        '            "cpu": "1"',
+        '            "memory": "1Gi"',
+        '        serviceAccountName: "sa"',
+        '        imagePullSecrets:',
+        '          - name: "r"',
+        '        nodeSelector:',
+        '          "k/o": "l"',
+        '        tolerations:',
+        '          - key: "d"',
+        '            tolerationSeconds: 3',
+        '        terminationGracePeriodSeconds: 0',
+        '        podLabels:',
+        '          "t": "d"',
+        '        podAnnotations:',
+        '          "e.com/n": "h"',
+        '        podSecurityContext:',
+        '          runAsNonRoot: true',
+        '          supplementalGroups:',
+        '            - 1',
+        '            - 2',
+        '          sysctls:',
+        '            - name: "n"',
+        '              value: "v"',
+        '        securityContext:',
+        '          allowPrivilegeEscalation: false',
+        '          capabilities:',
+        '            drop:',
+        '              - "ALL"',
+        '',
+      ].join('\n'),
+    );
+  });
+
+  it('renders a Job stage without replicas', () => {
+    const p = validBase();
+    p.stages = [
+      {
+        name: 'shout',
+        image: 'example.com/shout:1',
+        maxParallel: 2,
+        worker: { mode: 'Job', capacity: 1 },
+      },
+    ];
+    const text = renderPipelines([p]);
+    expect(text).toContain('      worker:\n        mode: "Job"\n        capacity: 1\n');
+    expect(text).not.toContain('replicas');
+  });
+
   it('omits unset optional fields', () => {
     const text = renderPipelines([validBase()]);
     for (const absent of [
@@ -221,6 +327,17 @@ describe('pipelineMain', () => {
     expect(await pipelineMain([validBase()], streams)).toBe(0);
     expect(out.join('')).toBe(renderPipelines([validBase()]));
     expect(err).toEqual([]);
+  });
+
+  it('warns on stderr about a deprecated fan-out and still succeeds', async () => {
+    const p = validBase();
+    p.stages.push({ name: 'batch', image: 'x', fanOut: 'PerAvailableWorker' });
+    const { io: streams, out, err } = io([]);
+    expect(await pipelineMain([p], streams)).toBe(0);
+    expect(err.join('')).toBe(
+      'warning: pipeline: demo: spec.stages[1].fanOut: PerAvailableWorker is deprecated; use PerItem with maxParallel\n',
+    );
+    expect(out.join('')).toBe(renderPipelines([p]));
   });
 
   it.each([['-o'], ['--out']])('writes into the directory named by %s', async (flag) => {

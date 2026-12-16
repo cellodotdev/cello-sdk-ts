@@ -14,7 +14,7 @@ export interface Field {
 }
 
 /** A list of scalars or mappings. */
-export type Sequence = (string | Mapping)[];
+export type Sequence = (string | number | Mapping)[];
 
 export type Value = string | number | boolean | Mapping | Sequence;
 
@@ -57,8 +57,7 @@ function writeField(out: string[], prefix: string, indent: number, field: Field)
       out.push(`${prefix}${key}: ${quote(value)}\n`);
       return;
     case 'number':
-      if (!Number.isInteger(value)) throw new Error(`yaml: ${key}: ${value} is not an integer`);
-      out.push(`${prefix}${key}: ${value}\n`);
+      out.push(`${prefix}${key}: ${integer(value, key)}\n`);
       return;
     case 'boolean':
       out.push(`${prefix}${key}: ${value}\n`);
@@ -72,8 +71,15 @@ function writeField(out: string[], prefix: string, indent: number, field: Field)
   else writeMapping(out, value, indent + 2, '');
 }
 
+function integer(value: number, what: string): string {
+  if (!Number.isInteger(value)) throw new Error(`yaml: ${what}: ${value} is not an integer`);
+  return String(value);
+}
+
 function isSequence(value: Mapping | Sequence): value is Sequence {
-  return value.every((item) => typeof item === 'string' || Array.isArray(item));
+  return value.every(
+    (item) => typeof item === 'string' || typeof item === 'number' || Array.isArray(item),
+  );
 }
 
 /** Writes `items` with their `- ` at column `indent`. */
@@ -81,6 +87,7 @@ function writeSequence(out: string[], items: Sequence, indent: number): void {
   const dash = `${' '.repeat(indent)}- `;
   for (const item of items) {
     if (typeof item === 'string') out.push(`${dash}${quote(item)}\n`);
+    else if (typeof item === 'number') out.push(`${dash}${integer(item, 'sequence item')}\n`);
     else writeMapping(out, item, indent + 2, dash);
   }
 }

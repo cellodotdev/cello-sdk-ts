@@ -2,6 +2,16 @@
 // pipeline declared in code is the manifest the orchestrator reconciles (docs/adr/0004-pipeline-manifests.md).
 // An optional field that is left out is left out of the manifest.
 
+import type {
+  EnvFromSource,
+  EnvVar,
+  LocalObjectReference,
+  PodSecurityContext,
+  ResourceRequirements,
+  SecurityContext,
+  Toleration,
+} from './core-v1.js';
+
 /**
  * A duration in Go's `time.ParseDuration` syntax, such as `30s`, `5m` or `1h30m`. At least one
  * second and at most 32 characters. It is written to the manifest as given.
@@ -11,7 +21,11 @@ export type Duration = string;
 /** What happens when a scheduled run is due while an earlier run is still running. */
 export type ConcurrencyPolicy = 'Forbid' | 'Allow';
 
-/** How a stage splits the previous stage's output arrays into tasks. */
+/**
+ * How a stage splits the previous stage's output arrays into tasks. `PerAvailableWorker` is
+ * deprecated (cello ADR-0005): the batch count depends on which workers are registered when the
+ * stage is queued. Use `PerItem` with `maxParallel`.
+ */
 export type FanOut = 'PerItem' | 'PerAvailableWorker';
 
 /** What a failed task means for the run. `Continue` needs a stage with `fanOut`. */
@@ -74,12 +88,58 @@ export interface Stage {
   worker?: StageWorker;
 }
 
-/** The replica range and per-worker capacity of a stage. */
+/**
+ * How the orchestrator runs a stage's worker pods: `Deployment` keeps a pool whose size follows
+ * the queue; `Job` starts one pod per queued task, for workers that handle one task and exit.
+ */
+export type WorkerMode = 'Deployment' | 'Job';
+
+/** The range of worker replicas that serve a stage. */
+export interface WorkerReplicas {
+  min: number;
+  max: number;
+}
+
+/** The worker pods the orchestrator runs for a stage. */
 export interface StageWorker {
-  /** The range of worker replicas that serve the stage. */
-  replicas: { min: number; max: number };
-  /** The number of tasks one worker runs at once, 1 to 1024. Absent: the worker's own default. */
+  /** Absent: the CRD default, `Deployment`. `Job` needs the stage's `maxParallel`, a `capacity` of 1 and a worker that registers with the `single-task` lifecycle. */
+  mode?: WorkerMode;
+  /** Bounds the replicas of the stage's Deployment. Required with mode `Deployment`, not allowed with mode `Job`. */
+  replicas?: WorkerReplicas;
+  /** The number of tasks one worker runs at once, 1 to 1024; it must be 1 with mode `Job`. Absent: the worker's own default. */
   capacity?: number;
+  /** Environment variables of the worker container; the orchestrator's own `CELLO_*` variables win, so names that start with `CELLO_` are rejected. */
+  env?: EnvVar[];
+  /** The sources of the worker container's environment variables. */
+  envFrom?: EnvFromSource[];
+  /** The worker container's resource requests and limits. */
+  resources?: ResourceRequirements;
+  /** The service account the worker pods run as. */
+  serviceAccountName?: string;
+  /** The secrets the kubelet uses to pull the stage image. */
+  imagePullSecrets?: LocalObjectReference[];
+  /** Restricts the nodes the worker pods may run on. */
+  nodeSelector?: Record<string, string>;
+  /** Lets the worker pods run on tainted nodes. */
+  tolerations?: Toleration[];
+  /** How long a stopping worker pod may drain before it is killed; 0 or more. */
+  terminationGracePeriodSeconds?: number;
+  /** Labels of the worker pods; the orchestrator's own labels win. */
+  podLabels?: Record<string, string>;
+  /** Annotations of the worker pods. */
+  podAnnotations?: Record<string, string>;
+  /**
+   * Replaces the pod security context the orchestrator sets by default (non-root as uid and gid
+   * 65532, the runtime's default seccomp profile); it is not merged with it. Set it for an image
+   * that needs another user.
+   */
+  podSecurityContext?: PodSecurityContext;
+  /**
+   * Replaces the container security context the orchestrator sets by default (no privilege
+   * escalation, a read-only root filesystem, all capabilities dropped); it is not merged with it.
+   * Set it for an image that writes outside /tmp.
+   */
+  securityContext?: SecurityContext;
 }
 
 /** How often a failed task of a stage is delivered again. */
