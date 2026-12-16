@@ -307,7 +307,7 @@ Cello ships a black-box conformance runner for the worker protocol ([`worker-v1.
 | `pnpm format`                     | format the code with Prettier                                                                                                     |
 | `pnpm pack-test`                  | pack the package and check it from a clean consumer project                                                                       |
 | `pnpm test:crd`                   | validate generated manifests against the pinned Pipeline CRD in a kind cluster (needs Docker; `KEEP_CLUSTER=1` keeps the cluster) |
-| `pnpm pin-cello <tag> <checkout>` | pin the cello version in `cello.version` and refresh the CRD copy                                                                 |
+| `pnpm pin-cello <tag> <checkout>` | pin the cello version in `cello.version` and refresh the CRD and OpenAPI copies                                                   |
 
 Tools (Node 24.22.3, pnpm 12.23.0, kind, kubectl) come from [mise](https://mise.jdx.dev): run `mise install`.
 
@@ -315,6 +315,7 @@ Tools (Node 24.22.3, pnpm 12.23.0, kind, kubectl) come from [mise](https://mise.
 
 | SDK version | Worker protocol | Tested against cello | Pipeline CRD         |
 | ----------- | --------------- | -------------------- | -------------------- |
+| `0.4.0`     | 1.0, 1.1        | `0.3.0`              | `cello.dev/v1alpha1` |
 | `0.3.0`     | 1.0, 1.1        | `0.3.0`              | `cello.dev/v1alpha1` |
 
 The worker runtime offers both protocol versions at registration and uses what the orchestrator selects; features that need 1.1 are used only when the register response advertises them. The "tested against" column is `cello.version`, the build the conformance job and the CRD copy in `test/crd` are pinned to. Cello's [version compatibility policy](https://github.com/cellodotdev/cello/blob/main/docs/compatibility.md) governs what a cello release may change.

@@ -4,6 +4,8 @@ All notable changes to this package are recorded here, following [Keep a Changel
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-16
+
 ### Added
 
 - Examples: `examples/single-task`, a worker for a Job-mode stage, and a `shout` pipeline with a Job-mode stage in `examples/pipelines`.
@@ -18,6 +20,8 @@ All notable changes to this package are recorded here, following [Keep a Changel
 
 - Validation messages are a summary by default: `task <name>: invalid input: <n> issue(s): …` with the shape of each path and the library's issue code, never a validator's text or a key of the data. The validator's text is logged as a warning; `TaskDefinition.reportValidationMessages` opts back in. The messages for input that is not JSON and for an output that does not encode no longer quote the engine's text.
 - A 429 answer is a `RateLimitedError`, no longer a `RejectedError`: nothing was done, and the caller decides when to send again.
+- The test kit's `FakeOrchestrator` answers an injected 401 with the code `unauthenticated`, as the worker protocol says (it was `unauthorized`), and advertises nine features instead of eight.
+- `scripts/pin-cello.sh` also pins cello's two OpenAPI files, and `--check` fails when any of the three pinned files differs from the checkout.
 
 ## [0.3.0] - 2026-12-14
 
@@ -52,5 +56,6 @@ First release.
 - Test kit (`/testing`): in-memory `FakeOrchestrator`, `runTask` and the assertions.
 - Conformance: a worker image that passes cello's protocol conformance suite, run in CI against the version in `cello.version`, with two negative runs.
 
-[Unreleased]: https://github.com/cellodotdev/cello-sdk-ts/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/cellodotdev/cello-sdk-ts/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/cellodotdev/cello-sdk-ts/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/cellodotdev/cello-sdk-ts/releases/tag/v0.3.0
