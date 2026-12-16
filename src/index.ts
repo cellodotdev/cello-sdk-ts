@@ -12,6 +12,7 @@ export {
   ForbiddenError,
   NotFoundError,
   OrchestratorError,
+  RateLimitedError,
   RejectedError,
   UnauthorizedError,
   UnavailableError,

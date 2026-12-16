@@ -42,7 +42,10 @@ export type Lifecycle = 'long-running' | 'single-task';
 export interface RetryPolicy {
   /** Tries in total. Default 5. */
   maxAttempts?: number;
-  /** Delay before the second try, doubling after every try. Default 1000. */
+  /**
+   * Delay before the second try, doubling after every try. A 503 that carries `Retry-After` is
+   * repeated after that delay and is not counted. Default 1000.
+   */
   initialDelayMs?: number;
 }
 

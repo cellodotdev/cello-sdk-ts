@@ -3,6 +3,7 @@ import {
   Client,
   ConflictError,
   NotFoundError,
+  RateLimitedError,
   RejectedError,
   UnavailableError,
   WaitRunError,
@@ -161,6 +162,24 @@ describe('triggerRun', () => {
     expect(seen[0]?.url).toBe('http://orchestrator.test/v1/pipelines/a%2Fb/c%20d%3Fe/runs');
   });
 
+  it('reports a 429 as RateLimitedError with the Retry-After and does not repeat the call', async () => {
+    const { fetch, seen } = stub(() =>
+      Response.json(
+        { code: 'rate_limited', error: 'slow down' },
+        { status: 429, headers: { 'retry-after': '2' } },
+      ),
+    );
+    const error: unknown = await clientFor(fetch)
+      .triggerRun('prod', 'ingest')
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(RateLimitedError);
+    expect(error).not.toBeInstanceOf(RejectedError);
+    expect(error).not.toBeInstanceOf(UnavailableError);
+    expect((error as RateLimitedError).retryAfterMs).toBe(2_000);
+    await advance(10_000);
+    expect(seen).toHaveLength(1);
+  });
+
   it('keeps an unreachable orchestrator apart from a rejected request', async () => {
     const down = clientFor(() => Promise.reject(new TypeError('fetch failed')));
     const error: unknown = await down.triggerRun('prod', 'ingest').catch((e: unknown) => e);
@@ -256,6 +275,25 @@ describe('waitRun', () => {
     await advance(1_000);
     expect((await outcome).state).toBe('failed');
     expect(seen).toHaveLength(3);
+  });
+
+  it('waits the Retry-After of a 503 instead of the interval', async () => {
+    const { fetch, seen } = stub((_s, call) =>
+      call === 1
+        ? Response.json(
+            { code: 'unavailable', error: 'down' },
+            { status: 503, headers: { 'retry-after': '5' } },
+          )
+        : Response.json(detailJson('failed')),
+    );
+    const outcome = clientFor(fetch).waitRun('r1', { intervalMs: 2_000 });
+    await advance(0);
+    expect(seen).toHaveLength(1);
+    await advance(4_900);
+    expect(seen).toHaveLength(1);
+    await advance(200);
+    expect((await outcome).state).toBe('failed');
+    expect(seen).toHaveLength(2);
   });
 
   it('keeps polling through an unavailable orchestrator', async () => {

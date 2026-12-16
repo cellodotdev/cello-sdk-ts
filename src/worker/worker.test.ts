@@ -92,7 +92,7 @@ describe('worker session', () => {
 
   it('retries a failing registration after 1 s, then 2 s', async () => {
     const orchestrator = new FakeOrchestrator();
-    orchestrator.failNext('POST', '/v1/workers', 2, 503);
+    orchestrator.failNext('POST', '/v1/workers', 2, 500);
     const started = startWorker(orchestrator, {}, (w) => w.register(greet));
     const attempts = () => countRequests(orchestrator, 'POST', '/v1/workers');
 
@@ -122,7 +122,7 @@ describe('worker session', () => {
 
   it('retries a result the orchestrator could not take', async () => {
     const orchestrator = new FakeOrchestrator();
-    orchestrator.failNext('POST', '/result', 2, 503);
+    orchestrator.failNext('POST', '/result', 2, 500);
     orchestrator.enqueue({ name: 'greet', input: { name: 'ada' } });
     const started = startWorker(orchestrator, {}, (w) => w.register(greet));
 
@@ -283,6 +283,72 @@ describe('Worker.register', () => {
   it('rejects run without tasks', async () => {
     const orchestrator = new FakeOrchestrator();
     await expect(newWorker(orchestrator).run()).rejects.toThrow('worker: no tasks registered');
+  });
+});
+
+describe('Retry-After on 503', () => {
+  const pollRequests = (o: FakeOrchestrator) => countRequests(o, 'POST', '/poll');
+
+  it('waits the Retry-After of a poll before polling again and keeps the session', async () => {
+    const orchestrator = new FakeOrchestrator();
+    orchestrator.failNext('POST', '/poll', 1, 503, { retryAfterSeconds: 5 });
+    const started = startWorker(orchestrator, {}, (w) => w.register(greet));
+    await advance(4_900);
+    expect(pollRequests(orchestrator)).toBe(1);
+    await advance(200);
+    expect(pollRequests(orchestrator)).toBe(2);
+    expect(orchestrator.registrations()).toHaveLength(1);
+    await started.stop();
+  });
+
+  it('polls again after 1 s when a shutting_down answer carries no Retry-After', async () => {
+    const orchestrator = new FakeOrchestrator();
+    orchestrator.failNext('POST', '/poll', 1, 503, { retryAfterSeconds: null });
+    const started = startWorker(orchestrator, {}, (w) => w.register(greet));
+    await advance(900);
+    expect(pollRequests(orchestrator)).toBe(1);
+    await advance(200);
+    expect(pollRequests(orchestrator)).toBe(2);
+    await started.stop();
+  });
+
+  it('repeats a result after Retry-After without counting the tries', async () => {
+    const orchestrator = new FakeOrchestrator();
+    orchestrator.failNext('POST', '/result', 6, 503, { retryAfterSeconds: 3 });
+    orchestrator.enqueue({ name: 'greet', input: { name: 'ada' } });
+    const started = startWorker(orchestrator, {}, (w) => w.register(greet));
+    await advance(100);
+    expect(countRequests(orchestrator, 'POST', '/result')).toBe(1);
+    await advance(2_900);
+    expect(countRequests(orchestrator, 'POST', '/result')).toBe(2);
+    await advance(15_000);
+    expect(countRequests(orchestrator, 'POST', '/result')).toBe(7);
+    expect(orchestrator.results()).toHaveLength(1);
+    await started.stop();
+  });
+
+  it('registers again after the Retry-After, not after 1 s', async () => {
+    const orchestrator = new FakeOrchestrator();
+    orchestrator.failNext('POST', '/v1/workers', 1, 503, { retryAfterSeconds: 5 });
+    const started = startWorker(orchestrator, {}, (w) => w.register(greet));
+    const attempts = () => countRequests(orchestrator, 'POST', '/v1/workers');
+    await advance(4_900);
+    expect(attempts()).toBe(1);
+    await advance(200);
+    expect(attempts()).toBe(2);
+    expect(orchestrator.registrations()).toHaveLength(1);
+    await started.stop();
+  });
+
+  it('drops a result after five tries when the 503 carries no Retry-After', async () => {
+    const orchestrator = new FakeOrchestrator();
+    orchestrator.failNext('POST', '/result', 5, 503, { retryAfterSeconds: null });
+    orchestrator.enqueue({ name: 'greet', input: { name: 'ada' } });
+    const started = startWorker(orchestrator, {}, (w) => w.register(greet));
+    await advance(20_000);
+    expect(countRequests(orchestrator, 'POST', '/result')).toBe(5);
+    expect(orchestrator.results()).toHaveLength(0);
+    await started.stop();
   });
 });
 

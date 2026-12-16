@@ -91,6 +91,13 @@ function parseErrorBody(text: string): { code: string; message: string } {
   return { code: '', message: '' };
 }
 
+/** A `Retry-After` of whole seconds in milliseconds; an HTTP-date or anything else is `undefined`. */
+function parseRetryAfter(value: string | null): number | undefined {
+  const text = value?.trim();
+  if (text === undefined || !/^\d+$/.test(text)) return undefined;
+  return Number(text) * 1000;
+}
+
 /**
  * HTTP transport the worker and the client share. A non-2xx response is an
  * {@link OrchestratorError}; a transport failure, a timeout or an unreadable 2xx body is an
@@ -163,7 +170,8 @@ export class Transport {
       }
       if (response.status < 200 || response.status > 299) {
         const { code, message } = parseErrorBody(await readCapped(response, maxErrorBodyBytes));
-        throw orchestratorError(r.op, response.status, code, message);
+        const retryAfterMs = parseRetryAfter(response.headers.get('retry-after'));
+        throw orchestratorError(r.op, response.status, code, message, { retryAfterMs });
       }
       try {
         return { status: response.status, text: await response.text() };
@@ -196,6 +204,6 @@ export class Transport {
     if (r.signal?.aborted) return r.signal.reason;
     const reason = error instanceof Error ? error.message : String(error);
     const text = `${r.method} ${r.path}: ${prefix}${reason}`;
-    return orchestratorError(r.op, 0, '', text, new Error(text, { cause: error }));
+    return orchestratorError(r.op, 0, '', text, { cause: new Error(text, { cause: error }) });
   }
 }

@@ -6,8 +6,13 @@ All notable changes to this package are recorded here, following [Keep a Changel
 
 ### Added
 
+- `OrchestratorError.retryAfterMs`, the `Retry-After` header in milliseconds. The worker repeats a 503 after that delay (registration, heartbeat, poll, result, upload, input fetch; a repeated 503 with the header does not use up a try), and `Client.waitRun` waits at least that long.
 - The fake orchestrator advertises `queue-scope`, validates and records the registration `scope`, and `failNext` can answer 429 and 503 with a `Retry-After` header (`FailNextOptions`).
 - `WorkerOptions.scope` sets the queue scope in code. The scope, from the option or from `CELLO_WORKER_NAMESPACE` and `CELLO_WORKER_PIPELINE`, is checked: the namespace must be a DNS-1123 label and the pipeline a DNS-1123 subdomain.
+
+### Changed
+
+- A 429 answer is a `RateLimitedError`, no longer a `RejectedError`: nothing was done, and the caller decides when to send again.
 
 ## [0.3.0] - 2026-12-14
 

@@ -245,6 +245,7 @@ export class Client {
       );
     try {
       for (;;) {
+        let waitMs = intervalMs;
         try {
           const run = await this.getRun(runId, { signal });
           if (run.state !== 'running') return run;
@@ -252,8 +253,9 @@ export class Client {
         } catch (error) {
           if (signal.aborted) throw gaveUp();
           if (!(error instanceof UnavailableError)) throw error;
+          waitMs = Math.max(intervalMs, error.retryAfterMs ?? 0);
         }
-        if (!(await sleep(intervalMs, signal))) throw gaveUp();
+        if (!(await sleep(waitMs, signal))) throw gaveUp();
       }
     } finally {
       clearTimeout(timer);
