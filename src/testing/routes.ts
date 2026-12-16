@@ -1,4 +1,6 @@
+import { isDnsLabel, isDnsSubdomain } from '../dns.js';
 import { isRecord } from '../guards.js';
+import type { QueueScope } from '../worker/options.js';
 import {
   type FakeTask,
   type FakeTaskInfo,
@@ -10,7 +12,7 @@ import {
   assignedTask,
 } from './task.js';
 
-/** The eight features of protocol 1.1. */
+/** The nine features of protocol 1.1. */
 export const defaultFeatures = [
   'stop-list',
   'deadline',
@@ -20,6 +22,7 @@ export const defaultFeatures = [
   'drain',
   'payload-ref',
   'trace-context',
+  'queue-scope',
 ];
 
 export interface FakeConfig {
@@ -38,6 +41,8 @@ export interface Reply {
   /** Encoded as JSON unless `text` is set. */
   body?: unknown;
   text?: string;
+  /** Response headers besides `content-type`. */
+  headers?: Record<string, string>;
 }
 
 interface WorkerState {
@@ -47,6 +52,7 @@ interface WorkerState {
   tasks: string[];
   single: boolean;
   draining: boolean;
+  scope?: QueueScope;
 }
 
 interface Failure {
@@ -54,6 +60,8 @@ interface Failure {
   suffix: string;
   left: number;
   status: number;
+  /** `undefined`: the default of the status; `null`: no header. */
+  retryAfterSeconds: number | null | undefined;
 }
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -69,12 +77,13 @@ const notAssigned = (): Reply =>
   error(409, 'task_not_assigned', 'task is not assigned to this worker');
 const noContent: Reply = { status: 204 };
 
-function failureReply(status: number, path: string): Reply {
+function failureReply(failure: Failure, path: string): Reply {
+  const { status } = failure;
   switch (status) {
     case 400:
       return error(400, 'invalid_request', 'invalid request');
     case 401:
-      return error(401, 'unauthorized', 'unauthorized');
+      return error(401, 'unauthenticated', 'unauthenticated');
     case 403:
       return error(403, 'forbidden', 'forbidden');
     case 409:
@@ -85,9 +94,39 @@ function failureReply(status: number, path: string): Reply {
         : workerNotFound();
     case 413:
       return error(413, 'payload_too_large', 'payload too large');
+    case 429:
+      return withRetryAfter(error(429, 'rate_limited', 'rate limited'), failure, 1);
+    case 503:
+      return path.endsWith('/poll')
+        ? withRetryAfter(error(503, 'shutting_down', 'shutting down'), failure, 1)
+        : withRetryAfter(error(503, 'unavailable', 'unavailable'), failure, 5);
     default:
       return error(status, 'internal', 'internal error');
   }
+}
+
+function withRetryAfter(reply: Reply, failure: Failure, defaultSeconds: number): Reply {
+  if (failure.retryAfterSeconds === null) return reply;
+  const seconds = failure.retryAfterSeconds ?? defaultSeconds;
+  return { ...reply, headers: { 'retry-after': String(seconds) } };
+}
+
+/** The registration `scope`: absent or null is unscoped; otherwise the field rules of worker-v1.md. */
+function parseScope(value: unknown): QueueScope | { problem: string } | undefined {
+  if (value === undefined || value === null) return undefined;
+  const namespace = isRecord(value) ? value['namespace'] : undefined;
+  const pipeline = isRecord(value) ? value['pipeline'] : undefined;
+  if (
+    typeof namespace !== 'string' ||
+    namespace === '' ||
+    typeof pipeline !== 'string' ||
+    pipeline === ''
+  ) {
+    return { problem: 'scope needs namespace and pipeline' };
+  }
+  if (!isDnsLabel(namespace)) return { problem: 'scope.namespace must be a DNS-1123 label' };
+  if (!isDnsSubdomain(pipeline)) return { problem: 'scope.pipeline must be a DNS-1123 subdomain' };
+  return { namespace, pipeline };
 }
 
 function parseJson(text: string): { value: unknown } | { problem: string } {
@@ -131,8 +170,14 @@ export class Routes {
 
   // ---- administration -------------------------------------------------------------------
 
-  failNext(method: string, pathSuffix: string, n: number, status: number): void {
-    this.failures.push({ method, suffix: pathSuffix, left: n, status });
+  failNext(
+    method: string,
+    pathSuffix: string,
+    n: number,
+    status: number,
+    retryAfterSeconds?: number | null,
+  ): void {
+    this.failures.push({ method, suffix: pathSuffix, left: n, status, retryAfterSeconds });
   }
 
   requests(): RecordedRequest[] {
@@ -142,6 +187,7 @@ export class Routes {
   registrations(): Registration[] {
     return this.registrationLog.map((r) => ({
       ...r,
+      ...(r.scope === undefined ? {} : { scope: { ...r.scope } }),
       tasks: [...r.tasks],
       protocolVersions: [...r.protocolVersions],
     }));
@@ -157,6 +203,7 @@ export class Routes {
       tasks: [...w.tasks],
       capacity: w.capacity,
       draining: w.draining,
+      ...(w.scope === undefined ? {} : { scope: { ...w.scope } }),
     }));
   }
 
@@ -296,12 +343,12 @@ export class Routes {
     return error(404, 'not_found', `no route for ${method} ${path}`);
   }
 
-  /** Consumes one failNext rule that matches and returns its status. */
-  private injectedFailure(method: string, path: string): number | undefined {
+  /** Consumes one failNext rule that matches and returns it. */
+  private injectedFailure(method: string, path: string): Failure | undefined {
     for (const failure of this.failures) {
       if (failure.left > 0 && failure.method === method && path.endsWith(failure.suffix)) {
         failure.left--;
-        return failure.status;
+        return failure;
       }
     }
     return undefined;
@@ -365,6 +412,8 @@ export class Routes {
       }
       seen.add(task);
     }
+    const scope = parseScope(req['scope']);
+    if (scope !== undefined && 'problem' in scope) return invalid(scope.problem);
     const offered = this.negotiate(req['protocolVersions']);
     if ('problem' in offered) return invalid(offered.problem);
 
@@ -376,6 +425,7 @@ export class Routes {
       tasks: tasks as string[],
       single: lifecycle === 'single-task',
       draining: false,
+      ...(scope === undefined ? {} : { scope }),
     });
     this.registrationLog.push({
       name,
@@ -384,6 +434,7 @@ export class Routes {
       lifecycle: lifecycle === '' ? 'long-running' : lifecycle,
       protocolVersions: offered.listed,
       workerId: id,
+      ...(scope === undefined ? {} : { scope: { ...scope } }),
     });
     this.notify();
     const response: Record<string, unknown> = {

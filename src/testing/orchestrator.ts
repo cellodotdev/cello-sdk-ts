@@ -8,11 +8,17 @@ import type {
   TaskResult,
 } from './task.js';
 
+/** Options of {@link FakeOrchestrator.failNext}. */
+export interface FailNextOptions {
+  /** The `Retry-After` header of the answer. Default: 1 for a 429 and for a 503 on a poll, 5 for any other 503, none for other statuses. `null` sends no header. */
+  retryAfterSeconds?: number | null;
+}
+
 /** Options of a {@link FakeOrchestrator}. */
 export interface FakeOrchestratorOptions {
   /** The highest protocol version the orchestrator supports. `null` models one that predates negotiation: no `protocolVersion` and no features. Default `1.1`. */
   protocolVersion?: '1.1' | '1.0' | null;
-  /** The features a 1.1 session advertises; an empty list turns them all off. Default: all eight. */
+  /** The features a 1.1 session advertises; an empty list turns them all off. Default: all nine. */
   features?: string[];
   /** Default 1. */
   heartbeatIntervalSeconds?: number;
@@ -27,7 +33,7 @@ export interface FakeOrchestratorOptions {
 }
 
 function toResponse(reply: Reply): Response {
-  const headers = { 'content-type': 'application/json' };
+  const headers = { 'content-type': 'application/json', ...reply.headers };
   if (reply.status === 204) return new Response(null, { status: 204 });
   const text = reply.text ?? JSON.stringify(reply.body ?? null);
   return new Response(text, { status: reply.status, headers });
@@ -36,6 +42,7 @@ function toResponse(reply: Reply): Response {
 /**
  * An in-memory orchestrator that implements the worker routes of `docs/protocol/worker-v1.md`.
  * Pass {@link FakeOrchestrator.url} and {@link FakeOrchestrator.fetch} to a worker or client.
+ * It records the `scope` of a registration but does not filter assignments by it.
  */
 export class FakeOrchestrator {
   /** The base URL workers use; it resolves only through {@link FakeOrchestrator.fetch}. */
@@ -82,9 +89,15 @@ export class FakeOrchestrator {
     return this.routes.enqueue(task);
   }
 
-  /** Makes the next `n` requests with `method` whose path ends in `pathSuffix` answer `status`, without touching any state. */
-  failNext(method: string, pathSuffix: string, n: number, status: number): void {
-    this.routes.failNext(method, pathSuffix, n, status);
+  /** Makes the next `n` requests with `method` whose path ends in `pathSuffix` answer `status`, without touching any state. A 429 or 503 carries `Retry-After`; see {@link FailNextOptions}. */
+  failNext(
+    method: string,
+    pathSuffix: string,
+    n: number,
+    status: number,
+    options: FailNextOptions = {},
+  ): void {
+    this.routes.failNext(method, pathSuffix, n, status, options.retryAfterSeconds);
   }
 
   /** Every request received, in arrival order, including injected failures. */

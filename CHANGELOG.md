@@ -6,6 +6,7 @@ All notable changes to this package are recorded here, following [Keep a Changel
 
 ### Added
 
+- The fake orchestrator advertises `queue-scope`, validates and records the registration `scope`, and `failNext` can answer 429 and 503 with a `Retry-After` header (`FailNextOptions`).
 - `WorkerOptions.scope` sets the queue scope in code. The scope, from the option or from `CELLO_WORKER_NAMESPACE` and `CELLO_WORKER_PIPELINE`, is checked: the namespace must be a DNS-1123 label and the pipeline a DNS-1123 subdomain.
 
 ## [0.3.0] - 2026-12-14
