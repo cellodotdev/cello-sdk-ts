@@ -3,7 +3,9 @@ export const MAX_RETRY_AFTER_MS = 86_400_000;
 
 /**
  * Throw it from a handler to end the task as failed whatever the stage's retry policy. It works
- * through `cause` chains, so wrapping it in another error keeps its meaning.
+ * through `cause` chains, so wrapping it in another error keeps its meaning. The message is
+ * stored with the run and shown to everyone who may read it: never put the task's input or
+ * output into it.
  */
 export class NonRetryableError extends Error {
   constructor(message: string, options?: ErrorOptions) {
@@ -28,7 +30,8 @@ export interface RetryOptions {
 
 /**
  * Throw it from a handler to ask for another delivery instead of failing the task. By default it
- * does not use up an attempt.
+ * does not use up an attempt. The message is stored with the run and shown to everyone who may
+ * read it: never put the task's input or output into it.
  */
 export class RetryError extends Error {
   /** How long the orchestrator waits before the next delivery; absent: the stage's backoff decides. */

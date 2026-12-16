@@ -39,17 +39,18 @@ process.exit(await runWorker({}, (worker) => worker.register(greet)));
 `runWorker` is the whole `main`: it builds the `Worker`, runs it until SIGTERM or SIGINT, logs a terminal error as `worker stopped` and returns the exit status (0, or 2 for invalid options, a rejected registration or a lost session). `process.exit` ends the process even when a handler that ignored its signal still holds the event loop. `Worker.run(signal)` is the same without the process handling.
 
 - **Delivery is at-least-once.** A task can run again after a lost session, a timeout or a deregistration, so handlers must be idempotent.
-- **Session.** The worker registers (protocol 1.0 and 1.1 are negotiated), heartbeats, long-polls while it has free capacity, reports every result with retries, and registers again after the orchestrator forgot it. Registration failures with a network error or a 5xx are retried with a backoff from 1 s to 10 s; any other failure ends `run`.
+- **Session.** The worker registers (protocol 1.0 and 1.1 are negotiated), heartbeats, long-polls while it has free capacity, reports every result with retries, and registers again after the orchestrator forgot it. Registration failures with a network error or a 5xx are retried with a backoff from 1 s to 10 s; any other failure ends `run`. A 503 never ends the session: the worker repeats the call after the `Retry-After` the orchestrator sent (a poll that finds it shutting down waits at least 1 s, otherwise 5 s), and a result, upload or input fetch repeated after `Retry-After` does not use up one of its tries.
 - **Outcomes.** A thrown error fails the task and the stage's retry policy decides what happens next. `nonRetryable(err)` or `throw new NonRetryableError(…)` ends the task whatever the policy, `throw new RetryError(message, { afterMs })` asks for another delivery without using up an attempt (`countAttempt: true` uses one up), and `throw new RateLimitError(message, { pauseMs })` does the same and pauses the stage's queue when the stage declares `rateLimit.pause`. They work through `new Error(…, { cause })` chains. When the orchestrator does not advertise the matching protocol 1.1 feature, the outcome is reported as a plain failure and a warning is logged.
-- **Typed tasks.** `defineTask({ name, input, output, handler })` takes a [Standard Schema](https://standardschema.dev) (zod, valibot, arktype, …) or a plain validator function for the input and the output; the handler's types are inferred from them. Input that does not validate fails the task without retry and the handler is not called; an output that does not validate is never reported as succeeded.
-- **Context.** A handler receives `ctx.task` (id, attempt, `deadline`, trace context and, for pipeline tasks, run, pipeline, stage and batch position), `ctx.logger` (every line carries the worker, task and run) and `ctx.signal`. The signal aborts with a reason: `DeadlineExceededError` at the task deadline, `TaskStoppedError` when the orchestrator no longer assigns the task (run cancelled or timed out; the result is dropped), or `SessionLostError`. A task past its deadline is never reported: the orchestrator times it out itself, and the worker keeps its slot until the stop list names it.
+- **Typed tasks.** `defineTask({ name, input, output, handler })` takes a [Standard Schema](https://standardschema.dev) (zod, valibot, arktype, …) or a plain validator function for the input and the output; the handler's types are inferred from them. Input that does not validate fails the task without retry and the handler is not called; an output that does not validate is never reported as succeeded. The reported message is `task <name>: invalid input: <n> issue(s): …` with only the shape of each path (`[0]` for an index, `*` for any key) and the library's issue code, because a validator's text and keys can quote the task's data; the full text goes to the log as a warning. `reportValidationMessages: true` reports the validator's own text instead, for a schema whose messages cannot hold data.
+- **Never put task data in an error.** The message of a failed task is stored with the run and shown to everyone who may read it. Keep the task's input and output out of the messages of `NonRetryableError`, `RetryError` and the errors you throw; the SDK's own messages for undecodable input and unencodable output name no data either.
+- **Context.** A handler receives `ctx.task` (id, attempt, `deadline`, trace context and, for pipeline tasks, run, pipeline, stage and batch position), `ctx.logger` (every line carries the worker, task and run) and `ctx.signal`. The signal aborts with a reason: `DeadlineExceededError` at the task deadline, `TaskStoppedError` when the orchestrator no longer assigns the task (run cancelled or timed out; the result is dropped), or `SessionLostError`. A task past its deadline is never reported: the orchestrator times it out itself, and the worker keeps its slot until the stop list names it. Code below a handler that is not passed `ctx` reads it with `currentTask()`, which returns the context of the handler in the current asynchronous call chain and is `undefined` outside one.
 - **Shutdown.** On SIGTERM or SIGINT (`shutdownSignal()`) the worker stops polling, tells the orchestrator it is draining, lets running handlers finish for `drainTimeoutMs` (20 s by default, below Kubernetes' 30 s; `Infinity` waits without limit), aborts the rest with a `ShutdownError`, gives them 2 s to return and deregisters. Unfinished tasks go back to the queue without using up an attempt. A handler that ignores its signal is abandoned and its late value is never reported. `worker.onShutdown(cleanup)` adds cleanups that run once, in order, after every registration has deregistered; one that throws is logged and the next still runs.
-- **Managed workers.** `CELLO_WORKER_DRAIN_TIMEOUT_SECONDS` (1 to 86400) overrides `drainTimeoutMs`, as orchestrator-managed Deployments set it to their pod's grace period less 10 seconds. `CELLO_WORKER_NAMESPACE` and `CELLO_WORKER_PIPELINE` scope the worker to one pipeline stage's queue and are sent as the registration `scope`; set both or neither, and a worker with neither takes the tasks of its names in every pipeline.
+- **Managed workers.** `CELLO_WORKER_DRAIN_TIMEOUT_SECONDS` (1 to 86400) overrides `drainTimeoutMs`, as orchestrator-managed Deployments set it to their pod's grace period less 10 seconds. `CELLO_WORKER_NAMESPACE` and `CELLO_WORKER_PIPELINE` scope the worker to one pipeline stage's queue and are sent as the registration `scope`; set both or neither, and a worker with neither takes the tasks of its names in every pipeline. The `scope` option sets the same scope in code; the variables win. The namespace must be a DNS-1123 label and the pipeline a DNS-1123 subdomain, or the worker is not built.
 - **Large payloads.** An input stored by reference is fetched before the handler runs; an output too large for the result body is uploaded and reported by reference.
 
 ## Single-task workers and exit codes
 
-`lifecycle: 'single-task'` is for Kubernetes Jobs: the worker needs capacity 1 and no `concurrency`, handles one task, and ends after the orchestrator accepted its result, without deregistering (the orchestrator already removed it). `run` resolves for a succeeded task and rejects with a `TaskFailedError` (`retryable`: `false` only for a failure that asked for no retry) otherwise. A lost session rejects with `SessionLostError`; a shutdown before the result rejects with `ShutdownError`.
+`lifecycle: 'single-task'` is for Kubernetes Jobs (a complete worker is [`examples/single-task`](examples/single-task)): the worker needs capacity 1 and no `concurrency`, handles one task, and ends after the orchestrator accepted its result, without deregistering (the orchestrator already removed it). `run` resolves for a succeeded task and rejects with a `TaskFailedError` (`retryable`: `false` only for a failure that asked for no retry) otherwise. A lost session rejects with `SessionLostError`; a shutdown before the result rejects with `ShutdownError`.
 
 `exitCode(error)` and `runWorker` map the outcome to a process status:
 
@@ -73,7 +74,26 @@ A process runs at most `capacity + sum of concurrencies` tasks at once; across t
 
 ## Client
 
-`Client` calls the orchestrator API: trigger, read, wait for, cancel and list runs, and list pipelines. The URL comes from `CELLO_ORCHESTRATOR_URL`; every call takes an `AbortSignal` in its options.
+`Client` calls the orchestrator API: every operation of its OpenAPI files that a service needs (the table below). The URL comes from `CELLO_ORCHESTRATOR_URL`; every call takes an `AbortSignal` in its options.
+
+| Method                                      | Operation          | Route                                        |
+| ------------------------------------------- | ------------------ | -------------------------------------------- |
+| `listPipelines(namespace?)`                 | `listPipelines`    | `GET /v1/pipelines`                          |
+| `getPipeline(namespace, name)`              | `getPipeline`      | `GET /v1/pipelines/{namespace}/{name}`       |
+| `triggerRun(namespace, pipeline, options?)` | `triggerRun`       | `POST /v1/pipelines/{namespace}/{name}/runs` |
+| `listQueues(options?)`                      | `listQueues`       | `GET /v1/queues`                             |
+| `listRuns(options?)`                        | `listRuns`         | `GET /v1/runs`                               |
+| `getRun(runId)`, `waitRun(runId, options?)` | `getRun`           | `GET /v1/runs/{runId}`                       |
+| `listRunEvents(runId, options?)`            | `listRunEvents`    | `GET /v1/runs/{runId}/events`                |
+| `listRunTasks(runId, options?)`             | `listRunTasks`     | `GET /v1/runs/{runId}/tasks`                 |
+| `cancelRun(runId)`                          | `cancelRun`        | `POST /v1/runs/{runId}/cancel`               |
+| `retryRun(runId)`                           | `retryRun`         | `POST /v1/runs/{runId}/retry`                |
+| `listAuditRecords(options?)`                | `listAuditRecords` | `GET /v1/audit`                              |
+| `enqueueTask(name, options?)`               | `enqueueTask`      | `POST /v1/tasks`                             |
+| `getTask(taskId)`                           | `getTask`          | `GET /v1/tasks/{taskId}`                     |
+| `listWorkers(options?)`                     | `listWorkers`      | `GET /v1/workers`                            |
+
+`src/client/contract.test.ts` checks the table against the OpenAPI files of the pinned cello version, so an operation cello adds or moves fails the test.
 
 ```ts
 import { Client } from '@cellodotdev/cello-sdk';
@@ -87,9 +107,12 @@ const finished = await client.waitRun(run.id, { timeoutMs: 600_000 });
 console.log(created, finished.state);
 ```
 
+- `enqueueTask` is for development only: the orchestrator answers 404 `not_found` unless it runs with `DEV_BARE_TASKS=true`, and 403 unless the caller is cluster-wide. Start pipeline runs with `triggerRun`.
+- `getTask` returns `input` and `output` only to callers on the orchestrator's payload allow list; without them the keys are absent (`'input' in task` is `false`), and a payload of `null` is `null`.
+- A key or trace header of `triggerRun` that cannot be a header value (a line break, for example) throws before anything is sent.
 - `created` is `false` when an `idempotencyKey` or `concurrencyKey` matched a run that already exists; that run is returned.
 - `waitRun` polls immediately and every `intervalMs` (2 s), keeps polling through an unavailable orchestrator, and throws any other error. When `timeoutMs` elapses or its signal aborts it rejects with a `WaitRunError` that carries `lastRun`.
-- Failures are `OrchestratorError`s. `UnavailableError` (no response, or a 5xx) is worth retrying; `RejectedError` (a 4xx) is not, and `UnauthorizedError` (401), `ForbiddenError` (403), `NotFoundError` (404) and `ConflictError` (409) refine it.
+- Failures are `OrchestratorError`s; `retryAfterMs` carries the answer's `Retry-After`. `UnavailableError` (no response, or a 5xx) is worth retrying, and `waitRun` waits at least `retryAfterMs` after a 503. `RateLimitedError` (429) means nothing was done: wait `retryAfterMs` and send again, the SDK never repeats the call itself. `RejectedError` (any other 4xx) is not worth retrying, and `UnauthorizedError` (401), `ForbiddenError` (403), `NotFoundError` (404) and `ConflictError` (409) refine it.
 
 ## Pipelines
 
@@ -119,7 +142,7 @@ const pipelines: Pipeline[] = [
 process.exitCode = await pipelineMain(pipelines);
 ```
 
-Generate manifests with a script that calls `pipelineMain` (a complete one is [`examples/pipelines`](examples/pipelines)):
+Generate manifests with a script that calls `pipelineMain` (a complete one is [`examples/pipelines`](examples/pipelines), which also declares a Job-mode stage, `shout`, served by the single-task worker of [`examples/single-task`](examples/single-task)):
 
 ```sh
 node examples/pipelines/main.ts                     # print all documents to stdout
@@ -132,46 +155,65 @@ node examples/pipelines/main.ts -o deploy/pipelines # write one <namespace>.<nam
 
 Each row is one TypeScript field. Paths are manifest paths; `[]` marks a list item. Optional fields are omitted from the manifest when they are `undefined` (or, for `suspend`, `false`, and for `labels`, `annotations` and `command`, empty).
 
-| Interface        | Field               | Manifest path                           | Omitted when                |
-| ---------------- | ------------------- | --------------------------------------- | --------------------------- |
-| `Pipeline`       | `name`              | `metadata.name`                         | never (required)            |
-| `Pipeline`       | `namespace`         | `metadata.namespace`                    | absent or empty             |
-| `Pipeline`       | `labels`            | `metadata.labels`                       | no entries                  |
-| `Pipeline`       | `annotations`       | `metadata.annotations`                  | no entries                  |
-| `Pipeline`       | `schedule`          | `spec.schedule`                         | absent or empty             |
-| `Pipeline`       | `suspend`           | `spec.suspend`                          | absent or `false`           |
-| `Pipeline`       | `historyLimit`      | `spec.historyLimit`                     | absent                      |
-| `HistoryLimit`   | `succeeded`         | `spec.historyLimit.succeeded`           | absent                      |
-| `HistoryLimit`   | `failed`            | `spec.historyLimit.failed`              | absent                      |
-| `Pipeline`       | `concurrencyPolicy` | `spec.concurrencyPolicy`                | absent                      |
-| `Pipeline`       | `runTimeout`        | `spec.runTimeout`                       | absent                      |
-| `Pipeline`       | `stages`            | `spec.stages[]`                         | never (1 to 64 stages)      |
-| `Stage`          | `name`              | `spec.stages[].name`                    | never (required)            |
-| `Stage`          | `image`             | `spec.stages[].image`                   | never (required)            |
-| `Stage`          | `command`           | `spec.stages[].command`                 | no entries                  |
-| `Stage`          | `fanOut`            | `spec.stages[].fanOut`                  | absent                      |
-| `Stage`          | `batchSize`         | `spec.stages[].batchSize`               | absent                      |
-| `Stage`          | `maxParallel`       | `spec.stages[].maxParallel`             | absent                      |
-| `Stage`          | `retry`             | `spec.stages[].retry`                   | absent                      |
-| `Retry`          | `maxAttempts`       | `spec.stages[].retry.maxAttempts`       | never when `retry` is set   |
-| `Retry`          | `backoff`           | `spec.stages[].retry.backoff`           | absent                      |
-| `Backoff`        | `type`              | `spec.stages[].retry.backoff.type`      | never when `backoff` is set |
-| `Backoff`        | `initial`           | `spec.stages[].retry.backoff.initial`   | never when `backoff` is set |
-| `Backoff`        | `max`               | `spec.stages[].retry.backoff.max`       | absent                      |
-| `Stage`          | `failurePolicy`     | `spec.stages[].failurePolicy`           | absent                      |
-| `Stage`          | `maxFailedPercent`  | `spec.stages[].maxFailedPercent`        | absent                      |
-| `Stage`          | `rateLimit`         | `spec.stages[].rateLimit`               | absent                      |
-| `RateLimit`      | `max`               | `spec.stages[].rateLimit.max`           | absent                      |
-| `RateLimit`      | `period`            | `spec.stages[].rateLimit.period`        | absent                      |
-| `RateLimit`      | `pause`             | `spec.stages[].rateLimit.pause`         | absent                      |
-| `RateLimitPause` | `initial`           | `spec.stages[].rateLimit.pause.initial` | never when `pause` is set   |
-| `RateLimitPause` | `max`               | `spec.stages[].rateLimit.pause.max`     | never when `pause` is set   |
-| `Stage`          | `timeout`           | `spec.stages[].timeout`                 | absent                      |
-| `Stage`          | `worker`            | `spec.stages[].worker`                  | absent                      |
-| `StageWorker`    | `replicas`          | `spec.stages[].worker.replicas`         | never when `worker` is set  |
-| `StageWorker`    | `replicas.min`      | `spec.stages[].worker.replicas.min`     | never (always written)      |
-| `StageWorker`    | `replicas.max`      | `spec.stages[].worker.replicas.max`     | never (always written)      |
-| `StageWorker`    | `capacity`          | `spec.stages[].worker.capacity`         | absent                      |
+| Interface        | Field                           | Manifest path                                        | Omitted when                                                     |
+| ---------------- | ------------------------------- | ---------------------------------------------------- | ---------------------------------------------------------------- |
+| `Pipeline`       | `name`                          | `metadata.name`                                      | never (required)                                                 |
+| `Pipeline`       | `namespace`                     | `metadata.namespace`                                 | absent or empty                                                  |
+| `Pipeline`       | `labels`                        | `metadata.labels`                                    | no entries                                                       |
+| `Pipeline`       | `annotations`                   | `metadata.annotations`                               | no entries                                                       |
+| `Pipeline`       | `schedule`                      | `spec.schedule`                                      | absent or empty                                                  |
+| `Pipeline`       | `suspend`                       | `spec.suspend`                                       | absent or `false`                                                |
+| `Pipeline`       | `historyLimit`                  | `spec.historyLimit`                                  | absent                                                           |
+| `HistoryLimit`   | `succeeded`                     | `spec.historyLimit.succeeded`                        | absent                                                           |
+| `HistoryLimit`   | `failed`                        | `spec.historyLimit.failed`                           | absent                                                           |
+| `Pipeline`       | `concurrencyPolicy`             | `spec.concurrencyPolicy`                             | absent                                                           |
+| `Pipeline`       | `runTimeout`                    | `spec.runTimeout`                                    | absent                                                           |
+| `Pipeline`       | `stages`                        | `spec.stages[]`                                      | never (1 to 64 stages)                                           |
+| `Stage`          | `name`                          | `spec.stages[].name`                                 | never (required)                                                 |
+| `Stage`          | `image`                         | `spec.stages[].image`                                | never (required)                                                 |
+| `Stage`          | `command`                       | `spec.stages[].command`                              | no entries                                                       |
+| `Stage`          | `fanOut`                        | `spec.stages[].fanOut`                               | absent                                                           |
+| `Stage`          | `batchSize`                     | `spec.stages[].batchSize`                            | absent                                                           |
+| `Stage`          | `maxParallel`                   | `spec.stages[].maxParallel`                          | absent                                                           |
+| `Stage`          | `retry`                         | `spec.stages[].retry`                                | absent                                                           |
+| `Retry`          | `maxAttempts`                   | `spec.stages[].retry.maxAttempts`                    | never when `retry` is set                                        |
+| `Retry`          | `backoff`                       | `spec.stages[].retry.backoff`                        | absent                                                           |
+| `Backoff`        | `type`                          | `spec.stages[].retry.backoff.type`                   | never when `backoff` is set                                      |
+| `Backoff`        | `initial`                       | `spec.stages[].retry.backoff.initial`                | never when `backoff` is set                                      |
+| `Backoff`        | `max`                           | `spec.stages[].retry.backoff.max`                    | absent                                                           |
+| `Stage`          | `failurePolicy`                 | `spec.stages[].failurePolicy`                        | absent                                                           |
+| `Stage`          | `maxFailedPercent`              | `spec.stages[].maxFailedPercent`                     | absent                                                           |
+| `Stage`          | `rateLimit`                     | `spec.stages[].rateLimit`                            | absent                                                           |
+| `RateLimit`      | `max`                           | `spec.stages[].rateLimit.max`                        | absent                                                           |
+| `RateLimit`      | `period`                        | `spec.stages[].rateLimit.period`                     | absent                                                           |
+| `RateLimit`      | `pause`                         | `spec.stages[].rateLimit.pause`                      | absent                                                           |
+| `RateLimitPause` | `initial`                       | `spec.stages[].rateLimit.pause.initial`              | never when `pause` is set                                        |
+| `RateLimitPause` | `max`                           | `spec.stages[].rateLimit.pause.max`                  | never when `pause` is set                                        |
+| `Stage`          | `timeout`                       | `spec.stages[].timeout`                              | absent                                                           |
+| `Stage`          | `worker`                        | `spec.stages[].worker`                               | absent                                                           |
+| `StageWorker`    | `mode`                          | `spec.stages[].worker.mode`                          | absent                                                           |
+| `StageWorker`    | `replicas`                      | `spec.stages[].worker.replicas`                      | absent (required with mode `Deployment`, not allowed with `Job`) |
+| `StageWorker`    | `replicas.min`                  | `spec.stages[].worker.replicas.min`                  | never when `replicas` is set                                     |
+| `StageWorker`    | `replicas.max`                  | `spec.stages[].worker.replicas.max`                  | never when `replicas` is set                                     |
+| `StageWorker`    | `capacity`                      | `spec.stages[].worker.capacity`                      | absent                                                           |
+| `StageWorker`    | `env`                           | `spec.stages[].worker.env[]`                         | no entries                                                       |
+| `StageWorker`    | `envFrom`                       | `spec.stages[].worker.envFrom[]`                     | no entries                                                       |
+| `StageWorker`    | `resources`                     | `spec.stages[].worker.resources`                     | empty                                                            |
+| `StageWorker`    | `serviceAccountName`            | `spec.stages[].worker.serviceAccountName`            | absent                                                           |
+| `StageWorker`    | `imagePullSecrets`              | `spec.stages[].worker.imagePullSecrets[]`            | no entries                                                       |
+| `StageWorker`    | `nodeSelector`                  | `spec.stages[].worker.nodeSelector`                  | no entries                                                       |
+| `StageWorker`    | `tolerations`                   | `spec.stages[].worker.tolerations[]`                 | no entries                                                       |
+| `StageWorker`    | `terminationGracePeriodSeconds` | `spec.stages[].worker.terminationGracePeriodSeconds` | absent                                                           |
+| `StageWorker`    | `podLabels`                     | `spec.stages[].worker.podLabels`                     | no entries                                                       |
+| `StageWorker`    | `podAnnotations`                | `spec.stages[].worker.podAnnotations`                | no entries                                                       |
+| `StageWorker`    | `podSecurityContext`            | `spec.stages[].worker.podSecurityContext`            | empty                                                            |
+| `StageWorker`    | `securityContext`               | `spec.stages[].worker.securityContext`               | empty                                                            |
+
+The core/v1 objects inside `worker` (`env`, `envFrom`, `resources`, the tolerations and the two security contexts) are the interfaces of `@cellodotdev/cello-sdk/pipeline` that mirror the CRD field for field; their fields are written in the CRD's alphabetical order, and a boolean that is set is written even when it is `false`.
+
+**Managed stages.** A stage with `worker` is run by the orchestrator. With the default mode `Deployment` the pool follows the queue between `replicas.min` and `replicas.max`; with `mode: 'Job'` the orchestrator starts one Job, and so one pod, per queued task, at most `maxParallel` at a time (`maxParallel` is required, `capacity` must be 1, `replicas` is not allowed, and the image's worker registers with the `single-task` lifecycle). The orchestrator hardens the pods by default (non-root, a read-only root filesystem, no capabilities); `podSecurityContext` and `securityContext` replace those defaults, they are not merged with them. Variable names in `env` and prefixes in `envFrom` that start with `CELLO_` are rejected, because the orchestrator sets those itself.
+
+`fanOut: 'PerAvailableWorker'` is deprecated in cello (ADR-0005): the batch count depends on which workers are registered when the stage is queued. Use `PerItem` with `maxParallel`. `pipelineWarnings(pipeline)` lists such stages, and `pipelineMain` prints each as `warning: …` on standard error without changing the exit status.
 
 Durations (`runTimeout`, `timeout`, `backoff.initial`, `backoff.max`, `period`, `pause.initial`, `pause.max`) are strings in Go's duration syntax, for example `"30s"`, `"5m"` or `"1h30m"`: at least one second and at most 32 characters. They are written to the manifest as given. `Stage.worker` needs a cello whose CRD has the stage `worker` block (every public release does).
 
@@ -212,7 +254,7 @@ describe('greet', () => {
 
 `FakeOrchestrator` is the fake underneath, for tests that need more: several tasks, failures injected with `failNext`, a stopped task (`stop`), a forgotten session (`forgetWorkers`), the requests a worker made (`requests`) and payloads by reference (`maxPayloadBytes`). Pass its `url` and `fetch` to a `Worker` or a `Client`. Fake timers work: the SDK waits only with the global `setTimeout`.
 
-The fake implements the worker routes of `worker-v1.md`: registration with version negotiation and the field rules, the heartbeat with the stop list, long-polling assignment (oldest first, up to the worker's capacity), results with the retry, non-retryable and stage-pause outcomes, task deadlines, drain, input and output payloads by reference, and deregistration. It is a protocol double, not a second orchestrator: it does not run pipelines or apply stage policies (retry backoff, rate limits, `maxParallel`), does not remove silent workers' tasks except through a heartbeat, and does not implement `GET /v1/workers`. Request bodies are capped at `maxInlineBytes`, and the output upload answers 413 without payload storage, as the orchestrator does.
+The fake implements the worker routes of `worker-v1.md`: registration with version negotiation and the field rules, the heartbeat with the stop list, long-polling assignment (oldest first, up to the worker's capacity), results with the retry, non-retryable and stage-pause outcomes, task deadlines, drain, input and output payloads by reference, and deregistration. It is a protocol double, not a second orchestrator: it does not run pipelines or apply stage policies (retry backoff, rate limits, `maxParallel`), does not remove silent workers' tasks except through a heartbeat, does not filter assignments by a worker's registration `scope`, and does not implement `GET /v1/workers`. It advertises the nine features of protocol 1.1 and records the registration scope; `failNext` can answer 429 and 503 with a `Retry-After` header. Request bodies are capped at `maxInlineBytes`, and the output upload answers 413 without payload storage, as the orchestrator does.
 
 ## Observability
 
@@ -255,7 +297,7 @@ Cello ships a black-box conformance runner for the worker protocol ([`worker-v1.
 - **The pin.** `cello.version` holds the cello image tag (today `0.3.0`, a cello release). The job pulls `ghcr.io/cellodotdev/cello-orchestrator:<tag>` and `ghcr.io/cellodotdev/cello-conformance:<tag>`. The Pipeline CRD in `test/crd/testdata` is pinned to the same version.
 - **Run it locally** (Docker running): `pnpm conformance`. To build cello from a checkout at the pinned version: `CELLO_SRC=../cello pnpm conformance`. Reports land in `.build/conformance/`.
 - **The negative runs.** `pnpm conformance:negative` runs the worker with a fault from `conformance/worker/faults.ts` and passes only when the runner reports the matching failure: `CONFORMANCE_FAULT=no-heartbeat` (it never heartbeats) must fail `heartbeat`, and `CONFORMANCE_FAULT=bad-result` (its results have a misnamed `status` field) must fail `result`. They prove the suite catches a broken worker.
-- **Bump the pin.** Check out cello at the new version and run `pnpm pin-cello <tag> <checkout>`. It checks that the checkout is at the tag, writes `cello.version` and copies the CRD. Review the diff of `test/crd/testdata`, then run `pnpm check`, `pnpm test:crd` and `pnpm conformance`.
+- **Bump the pin.** Check out cello at the new version and run `pnpm pin-cello <tag> <checkout>`. It checks that the checkout is at the tag, writes `cello.version` and copies the CRD and the two OpenAPI files (`orchestrator-v1.openapi.yaml`, `worker-v1.openapi.yaml`) the client is checked against. `pnpm pin-cello --check <tag> <checkout>` only verifies that the three copies equal the checkout's. Review the diff of `test/crd/testdata` and `test/contract/testdata`, then run `pnpm check`, `pnpm test:crd` and `pnpm conformance`.
 
 ## Commands
 

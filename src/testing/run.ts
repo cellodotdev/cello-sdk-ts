@@ -26,7 +26,7 @@ export interface RunTaskOptions {
   batchCount?: number;
   traceparent?: string;
   tracestate?: string;
-  /** The features the orchestrator advertises. Default: all eight of protocol 1.1. */
+  /** The features the orchestrator advertises. Default: all nine of protocol 1.1. */
   features?: string[];
 }
 

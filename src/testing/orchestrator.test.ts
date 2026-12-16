@@ -15,6 +15,7 @@ async function send(o: FakeOrchestrator, method: string, path: string, body?: un
   const text = await response.text();
   return {
     status: response.status,
+    retryAfter: response.headers.get('retry-after'),
     json: text === '' ? undefined : (JSON.parse(text) as Record<string, unknown>),
   };
 }
@@ -59,6 +60,44 @@ describe('registration', () => {
     });
     expect(status).toBe(400);
     expect(json).toEqual({ code: 'invalid_request', error: message });
+  });
+
+  it('records a valid scope on the registration and the worker', async () => {
+    const o = new FakeOrchestrator();
+    const scope = { namespace: 'shop', pipeline: 'orders.v2' };
+    await register(o, { scope });
+    expect(o.registrations()[0]?.scope).toEqual(scope);
+    expect(o.workers()[0]?.scope).toEqual(scope);
+  });
+
+  it.each([
+    [{ namespace: 'shop' }, 'scope needs namespace and pipeline'],
+    [{ namespace: 'shop', pipeline: '' }, 'scope needs namespace and pipeline'],
+    ['shop', 'scope needs namespace and pipeline'],
+    [{ namespace: 'Shop', pipeline: 'orders' }, 'scope.namespace must be a DNS-1123 label'],
+    [{ namespace: 'shop', pipeline: 'a_b' }, 'scope.pipeline must be a DNS-1123 subdomain'],
+  ])('rejects the scope %j', async (scope, message) => {
+    const o = new FakeOrchestrator();
+    const { status, json } = await send(o, 'POST', '/v1/workers', {
+      name: 'w',
+      tasks: ['t'],
+      scope,
+    });
+    expect(status).toBe(400);
+    expect(json).toEqual({ code: 'invalid_request', error: message });
+    expect(o.registrations()).toEqual([]);
+  });
+
+  it('advertises nine features of a default 1.1 session, ending in queue-scope', async () => {
+    const o = new FakeOrchestrator();
+    const { json } = await send(o, 'POST', '/v1/workers', {
+      name: 'w',
+      tasks: ['t'],
+      protocolVersions: ['1.1'],
+    });
+    const features = json?.['features'] as string[];
+    expect(features).toHaveLength(9);
+    expect(features.at(-1)).toBe('queue-scope');
   });
 
   it('negotiates the highest common version and advertises the features of 1.1 only', async () => {
@@ -353,6 +392,25 @@ describe('administration', () => {
       'POST /v1/workers',
     ]);
   });
+
+  it.each([
+    ['POST', '/v1/workers/w/poll', 503, undefined, 'shutting_down', '1'],
+    ['POST', '/v1/workers/w/heartbeat', 503, undefined, 'unavailable', '5'],
+    ['POST', '/v1/workers', 429, undefined, 'rate_limited', '1'],
+    ['POST', '/v1/workers', 503, { retryAfterSeconds: 7 }, 'unavailable', '7'],
+    ['POST', '/v1/workers', 503, { retryAfterSeconds: null }, 'unavailable', null],
+    ['POST', '/v1/workers', 401, undefined, 'unauthenticated', null],
+  ])(
+    'failNext %s %s %i %j answers code %s with Retry-After %j',
+    async (method, path, status, options, code, header) => {
+      const o = new FakeOrchestrator();
+      o.failNext(method, path.slice(path.lastIndexOf('/')), 1, status, options);
+      const answer = await send(o, method, path, {});
+      expect(answer.status).toBe(status);
+      expect(answer.json?.['code']).toBe(code);
+      expect(answer.retryAfter).toBe(header);
+    },
+  );
 
   it('forgetWorkers makes every worker unknown and queues its tasks again', async () => {
     const o = new FakeOrchestrator();

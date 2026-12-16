@@ -3,6 +3,7 @@ import {
   ConflictError,
   ForbiddenError,
   NotFoundError,
+  RateLimitedError,
   RejectedError,
   UnauthorizedError,
   UnavailableError,
@@ -30,6 +31,7 @@ describe('Transport errors', () => {
     [404, NotFoundError, false],
     [409, ConflictError, false],
     [422, RejectedError, false],
+    [429, RateLimitedError, false],
     [500, UnavailableError, true],
     [503, UnavailableError, true],
   ])('maps status %i to %o', async (status, errorClass, unavailable) => {
@@ -43,6 +45,28 @@ describe('Transport errors', () => {
     expect((error as Error).message).toBe(
       `test: call: orchestrator returned ${status} some_code: some text`,
     );
+  });
+
+  it.each([
+    ['5', 5_000],
+    [' 7 ', 7_000],
+    ['0', 0],
+    ['Wed, 21 Oct 2026 07:28:00 GMT', undefined],
+    ['-1', undefined],
+    ['1.5', undefined],
+    [null, undefined],
+  ])('reads the Retry-After header %j as %j ms', async (header, ms) => {
+    const transport = transportFor(() =>
+      Promise.resolve(
+        new Response('{}', {
+          status: 503,
+          headers: header === null ? {} : { 'retry-after': header },
+        }),
+      ),
+    );
+    const error: unknown = await call(transport).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(UnavailableError);
+    expect((error as UnavailableError).retryAfterMs).toBe(ms);
   });
 
   it('leaves the code out of the message when the orchestrator sent none', async () => {

@@ -18,6 +18,7 @@ import {
   TaskFailedError,
   TaskStoppedError,
 } from './causes.js';
+import { taskStorage } from './current.js';
 import { type TaskContext, type TaskDefinition, runDefinition } from './define.js';
 import { NonRetryableError } from './outcome.js';
 import type { ResolvedOptions, RetryPolicy, TaskStatus } from './options.js';
@@ -44,6 +45,9 @@ const defaultMaxInlineBytes = 1 << 20;
 const defaultHeartbeatSeconds = 10;
 const defaultPollTimeoutSeconds = 20;
 const pollRetryDelayMs = 1_000;
+/** The wait after a 503 without `Retry-After`: the protocol's 5 s for `unavailable`, 1 s for `shutting_down`. */
+const unavailableWaitMs = 5_000;
+const shuttingDownWaitMs = 1_000;
 /** The longest delay setTimeout takes; a longer one fires at once. */
 const maxTimerMs = 2 ** 31 - 1;
 
@@ -114,13 +118,19 @@ function isRefused(error: unknown): boolean {
   return error instanceof UnauthorizedError || error instanceof ForbiddenError;
 }
 
+/** The `Retry-After` of a 503 answer: the orchestrator says when to come back. */
+function retryAfterOf(error: unknown): number | undefined {
+  return error instanceof UnavailableError && error.status === 503 ? error.retryAfterMs : undefined;
+}
+
 function toError(value: unknown): Error {
   return value instanceof Error ? value : new Error(String(value));
 }
 
 /**
  * Calls `fn` again after a network error or a 5xx, up to `policy.maxAttempts` tries with doubling
- * delay. Anything else, or an aborted signal, ends it at once.
+ * delay. A 503 that carries `Retry-After` waits at least that long and counts as no try; the
+ * signal bounds it. Anything else, or an aborted signal, ends it at once.
  */
 async function retryTransient<T>(
   signal: AbortSignal,
@@ -128,15 +138,21 @@ async function retryTransient<T>(
   fn: () => Promise<T>,
 ): Promise<T> {
   let delay = policy.initialDelayMs;
-  for (let attempt = 1; ; attempt++) {
+  let attempt = 1;
+  for (;;) {
     try {
       return await fn();
     } catch (error) {
-      if (!(error instanceof UnavailableError) || attempt >= policy.maxAttempts || signal.aborted) {
-        throw error;
+      if (!(error instanceof UnavailableError) || signal.aborted) throw error;
+      const retryAfter = retryAfterOf(error);
+      if (retryAfter !== undefined) {
+        if (!(await sleep(Math.max(delay, retryAfter), signal))) throw signal.reason;
+        continue;
       }
+      if (attempt >= policy.maxAttempts) throw error;
       if (!(await sleep(delay, signal))) throw signal.reason;
       delay *= 2;
+      attempt++;
     }
   }
 }
@@ -271,8 +287,9 @@ export class Pool {
       } catch (error) {
         if (signal.aborted) return undefined;
         if (!(error instanceof UnavailableError)) throw error;
-        options.logger.warn('register failed; retrying', { error, delay_ms: delay });
-        if (!(await sleep(delay, signal))) return undefined;
+        const wait = Math.max(delay, retryAfterOf(error) ?? 0);
+        options.logger.warn('register failed; retrying', { error, delay_ms: wait });
+        if (!(await sleep(wait, signal))) return undefined;
         delay = Math.min(delay * 2, maxRegisterDelayMs);
       }
     }
@@ -434,7 +451,10 @@ class Session {
   }
 
   private async heartbeatLoop(signal: AbortSignal, intervalMs: number): Promise<void> {
-    while (await sleep(intervalMs, signal)) {
+    // After a 503 the orchestrator says when to come back; the next beat waits at least that long.
+    let wait = intervalMs;
+    while (await sleep(wait, signal)) {
+      wait = intervalMs;
       const { ids, entries } = this.activeSnapshot();
       try {
         // A 1.0 orchestrator answers 204 with no body: no stop list.
@@ -456,6 +476,10 @@ class Session {
           this.log.error('heartbeat refused; ending the session', { error });
           this.end(error);
           return;
+        }
+        if (error instanceof UnavailableError && error.status === 503) {
+          wait = Math.max(intervalMs, error.retryAfterMs ?? 0);
+          continue;
         }
         if (!signal.aborted) this.log.warn('heartbeat failed', { error });
       }
@@ -494,6 +518,13 @@ class Session {
           this.log.error('poll refused; ending the session', { error: failure });
           this.end(failure);
           return;
+        }
+        if (failure instanceof UnavailableError && failure.status === 503) {
+          // Not an error of the worker: the protocol only asks it to come back later.
+          const fallback =
+            failure.code === 'shutting_down' ? shuttingDownWaitMs : unavailableWaitMs;
+          await sleep(Math.max(pollRetryDelayMs, failure.retryAfterMs ?? fallback), signal);
+          continue;
         }
         this.log.warn('poll failed', { error: failure });
         await sleep(pollRetryDelayMs, signal);
@@ -599,13 +630,15 @@ class Session {
     if (definition === undefined) return { error: new Error(`no handler for task ${task.name}`) };
     const ctx: TaskContext = { task, signal: entry.signal, logger: this.taskLog(task) };
     // The first interceptor is the outermost, so wrap from the last.
-    let chain = (current: TaskContext): Promise<unknown> => runDefinition(definition, current);
+    let chain = (current: TaskContext): Promise<unknown> =>
+      taskStorage.run(current, () => runDefinition(definition, current));
     for (const intercept of [...this.options.interceptors].reverse()) {
       const next = chain;
       chain = async (current) => intercept(current, next);
     }
     try {
-      return { output: await chain(ctx) };
+      // Interceptors see the original context; the handler sees the one they pass on.
+      return { output: await taskStorage.run(ctx, () => chain(ctx)) };
     } catch (error) {
       return { error: toError(error) };
     }
@@ -769,7 +802,10 @@ class Session {
     try {
       return JSON.parse(text);
     } catch (error) {
-      throw new NonRetryableError(`decode input: ${toError(error).message}`, { cause: error });
+      // V8's JSON.parse message quotes the input, so the reported text is fixed.
+      throw new NonRetryableError('decode input: the stored input is not valid JSON', {
+        cause: error,
+      });
     }
   }
 

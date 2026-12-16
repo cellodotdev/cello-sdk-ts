@@ -1,5 +1,23 @@
+import {
+  DNS_LABEL_PATTERN,
+  MAX_DNS_LABEL_LENGTH,
+  MAX_DNS_SUBDOMAIN_LENGTH,
+  isDnsLabel,
+  isDnsSubdomain,
+} from '../dns.js';
 import { scheduleProblem } from './cron.js';
 import { parseDuration } from './duration.js';
+import type {
+  EnvFromSource,
+  EnvVar,
+  EnvVarSource,
+  FileKeySelector,
+  KeySelector,
+  ObjectFieldSelector,
+  PodSecurityContext,
+  ResourceFieldSelector,
+  SecurityContext,
+} from './core-v1.js';
 import type {
   Backoff,
   HistoryLimit,
@@ -18,19 +36,9 @@ const maxAttempts = 100;
 const maxPercent = 100;
 const maxCapacity = 1024;
 const maxDurationLength = 32;
-const maxNameLength = 63;
-const maxSubdomain = 253;
 const maxLabelPart = 63;
 
-/** The grammar of stage names, which are also task names, and of namespaces. */
-const dnsLabel = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/;
 const labelName = /^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$/;
-
-const isDnsLabel = (text: string): boolean => text.length <= maxNameLength && dnsLabel.test(text);
-
-/** A DNS-1123 subdomain: dot-separated labels, each a DNS-1123 label, within 253 characters. */
-const isSubdomain = (text: string): boolean =>
-  text.length <= maxSubdomain && text.split('.').every(isDnsLabel);
 
 /** The Kubernetes label value rule: empty, or a name of at most 63 characters. */
 const isLabelValue = (text: string): boolean =>
@@ -41,11 +49,81 @@ function isQualifiedName(text: string): boolean {
   const slash = text.indexOf('/');
   const prefix = slash < 0 ? undefined : text.slice(0, slash);
   const name = slash < 0 ? text : text.slice(slash + 1);
-  if (prefix !== undefined && !isSubdomain(prefix)) return false;
+  if (prefix !== undefined && !isDnsSubdomain(prefix)) return false;
   return name !== '' && name.length <= maxLabelPart && labelName.test(name);
 }
 
 const quote = (text: string): string => JSON.stringify(text);
+
+/** Starts the names of the variables the orchestrator sets on managed workers; its values win over `worker.env`. */
+const reservedEnvPrefix = 'CELLO_';
+const envSourceNames = 'secretKeyRef, configMapKeyRef, fieldRef, resourceFieldRef and fileKeyRef';
+const byteDivisors = [
+  '1',
+  '1k',
+  '1M',
+  '1G',
+  '1T',
+  '1P',
+  '1E',
+  '1Ki',
+  '1Mi',
+  '1Gi',
+  '1Ti',
+  '1Pi',
+  '1Ei',
+];
+const envFieldPaths = [
+  'metadata.name',
+  'metadata.namespace',
+  'metadata.uid',
+  'spec.nodeName',
+  'spec.serviceAccountName',
+  'status.hostIP',
+  'status.hostIPs',
+  'status.podIP',
+  'status.podIPs',
+];
+const envResources = [
+  'limits.cpu',
+  'limits.memory',
+  'limits.ephemeral-storage',
+  'requests.cpu',
+  'requests.memory',
+  'requests.ephemeral-storage',
+];
+
+/** The Kubernetes rule for Secret and ConfigMap keys. */
+function isConfigKey(text: string): boolean {
+  return (
+    text.length <= MAX_DNS_SUBDOMAIN_LENGTH &&
+    /^[A-Za-z0-9._-]+$/.test(text) &&
+    text !== '.' &&
+    !text.startsWith('..')
+  );
+}
+
+/** Whether `path` is a downward API field usable in an environment variable. */
+function isEnvFieldPath(path: string): boolean {
+  if (envFieldPaths.includes(path)) return true;
+  if (!path.endsWith("']")) return false;
+  const rest = path.slice(0, -2);
+  const split = rest.indexOf("['");
+  if (split < 0) return false;
+  const field = rest.slice(0, split);
+  const key = rest.slice(split + 2);
+  if (field === 'metadata.labels') return isQualifiedName(key);
+  // Kubernetes lowercases annotation keys before checking them.
+  return field === 'metadata.annotations' && isQualifiedName(key.toLowerCase());
+}
+
+function isEnvResource(resource: string): boolean {
+  return (
+    envResources.includes(resource) ||
+    resource.startsWith('limits.hugepages-') ||
+    resource.startsWith('requests.hugepages-')
+  );
+}
 
 /** Collects rule breaks with their manifest field paths. */
 class Violations {
@@ -76,35 +154,40 @@ class Violations {
   metadata(p: Pipeline): void {
     if (p.name === '') {
       this.add('metadata.name', 'is required');
-    } else if (!isSubdomain(p.name)) {
+    } else if (!isDnsSubdomain(p.name)) {
       this.add(
         'metadata.name',
-        `${quote(p.name)} is not a DNS-1123 subdomain of at most ${maxSubdomain} characters`,
+        `${quote(p.name)} is not a DNS-1123 subdomain of at most ${MAX_DNS_SUBDOMAIN_LENGTH} characters`,
       );
     }
     if (p.namespace !== undefined && p.namespace !== '' && !isDnsLabel(p.namespace)) {
       this.add('metadata.namespace', `${quote(p.namespace)} is not a DNS-1123 label`);
     }
-    for (const key of Object.keys(p.labels ?? {}).sort()) {
-      const path = `metadata.labels[${key}]`;
-      if (!isQualifiedName(key)) {
-        this.add(
-          path,
-          `the key is not a Kubernetes qualified name (optional DNS subdomain prefix and "/", then at most ${maxLabelPart} letters, digits, '-', '_' or '.', starting and ending alphanumeric)`,
-        );
-      }
-      const value = p.labels?.[key] ?? '';
-      if (!isLabelValue(value)) {
-        this.add(
-          path,
-          `${quote(value)} is not a label value (empty, or at most ${maxLabelPart} letters, digits, '-', '_' or '.', starting and ending alphanumeric)`,
-        );
-      }
-    }
+    this.labels('metadata.labels', p.labels);
     for (const key of Object.keys(p.annotations ?? {}).sort()) {
       const path = `metadata.annotations[${key}]`;
       if (!isQualifiedName(key)) this.add(path, 'the key is not a Kubernetes qualified name');
       this.wellFormed(path, p.annotations?.[key] ?? '');
+    }
+  }
+
+  /** Checks the keys and values of a label map. */
+  private labels(path: string, labels: Record<string, string> | undefined): void {
+    for (const key of Object.keys(labels ?? {}).sort()) {
+      const at = `${path}[${key}]`;
+      if (!isQualifiedName(key)) {
+        this.add(
+          at,
+          `the key is not a Kubernetes qualified name (optional DNS subdomain prefix and "/", then at most ${maxLabelPart} letters, digits, '-', '_' or '.', starting and ending alphanumeric)`,
+        );
+      }
+      const value = labels?.[key] ?? '';
+      if (!isLabelValue(value)) {
+        this.add(
+          at,
+          `${quote(value)} is not a label value (empty, or at most ${maxLabelPart} letters, digits, '-', '_' or '.', starting and ending alphanumeric)`,
+        );
+      }
     }
   }
 
@@ -154,7 +237,7 @@ class Violations {
     if (!isDnsLabel(s.name)) {
       this.add(
         `${path}.name`,
-        `${quote(s.name)} must match ${dnsLabel.source} and be at most ${maxNameLength} characters`,
+        `${quote(s.name)} must match ${DNS_LABEL_PATTERN.source} and be at most ${MAX_DNS_LABEL_LENGTH} characters`,
       );
     }
     if (s.image === '') this.add(`${path}.image`, 'is required');
@@ -170,7 +253,12 @@ class Violations {
     if (s.retry !== undefined) this.retry(`${path}.retry`, s.retry);
     if (s.rateLimit !== undefined) this.rateLimit(`${path}.rateLimit`, s.rateLimit);
     this.optionalDuration(`${path}.timeout`, s.timeout);
-    if (s.worker !== undefined) this.worker(`${path}.worker`, s.worker);
+    if (s.worker !== undefined) {
+      this.worker(`${path}.worker`, s.worker);
+      if (s.worker.mode === 'Job' && s.maxParallel === undefined) {
+        this.add(`${path}.maxParallel`, 'is required with worker mode Job');
+      }
+    }
   }
 
   private fanOut(path: string, s: Stage): void {
@@ -248,12 +336,209 @@ class Violations {
   }
 
   private worker(path: string, w: StageWorker): void {
-    const { min, max } = w.replicas;
-    this.integer(`${path}.replicas.min`, min, 0, undefined, 'must be 0 or more');
-    this.integer(`${path}.replicas.max`, max, 1, undefined, 'must be 1 or more');
-    if (min > max) this.add(`${path}.replicas`, `min ${min} is greater than max ${max}`);
+    const job = w.mode === 'Job';
+    const mode: string | undefined = w.mode;
+    if (mode !== undefined && mode !== 'Deployment' && mode !== 'Job') {
+      this.add(`${path}.mode`, `${quote(mode)} is not Deployment or Job`);
+    }
+    if (w.replicas === undefined && !job) {
+      this.add(`${path}.replicas`, 'is required with mode Deployment');
+    } else if (w.replicas !== undefined && job) {
+      this.add(`${path}.replicas`, 'is not allowed with mode Job');
+    } else if (w.replicas !== undefined) {
+      const { min, max } = w.replicas;
+      this.integer(`${path}.replicas.min`, min, 0, undefined, 'must be 0 or more');
+      this.integer(`${path}.replicas.max`, max, 1, undefined, 'must be 1 or more');
+      if (min > max) this.add(`${path}.replicas`, `min ${min} is greater than max ${max}`);
+    }
     if (w.capacity !== undefined) {
-      this.integer(`${path}.capacity`, w.capacity, 1, maxCapacity, `must be 1 to ${maxCapacity}`);
+      if (job && w.capacity !== 1) this.add(`${path}.capacity`, 'must be 1 with mode Job');
+      else {
+        this.integer(`${path}.capacity`, w.capacity, 1, maxCapacity, `must be 1 to ${maxCapacity}`);
+      }
+    }
+    if (w.serviceAccountName !== undefined) {
+      this.subdomainName(`${path}.serviceAccountName`, w.serviceAccountName);
+    }
+    for (const [index, secret] of (w.imagePullSecrets ?? []).entries()) {
+      this.subdomainName(`${path}.imagePullSecrets[${index}].name`, secret.name);
+    }
+    for (const [index, variable] of (w.env ?? []).entries()) {
+      this.envVar(`${path}.env[${index}]`, variable);
+    }
+    for (const [index, source] of (w.envFrom ?? []).entries()) {
+      this.envFrom(`${path}.envFrom[${index}]`, source);
+    }
+    for (const [index, toleration] of (w.tolerations ?? []).entries()) {
+      this.wholeNumber(
+        `${path}.tolerations[${index}].tolerationSeconds`,
+        toleration.tolerationSeconds,
+      );
+    }
+    if (w.terminationGracePeriodSeconds !== undefined) {
+      this.integer(
+        `${path}.terminationGracePeriodSeconds`,
+        w.terminationGracePeriodSeconds,
+        0,
+        undefined,
+        'must be 0 or more',
+      );
+    }
+    this.labels(`${path}.podLabels`, w.podLabels);
+    for (const key of Object.keys(w.podAnnotations ?? {}).sort()) {
+      if (!isQualifiedName(key)) {
+        this.add(`${path}.podAnnotations[${key}]`, 'the key is not a Kubernetes qualified name');
+      }
+    }
+    this.podSecurityContext(`${path}.podSecurityContext`, w.podSecurityContext);
+    this.securityContext(`${path}.securityContext`, w.securityContext);
+  }
+
+  /** The YAML writer rejects a number that is not an integer; report it with the field path instead. */
+  private wholeNumber(path: string, value: number | undefined): void {
+    if (value !== undefined && !Number.isInteger(value)) {
+      this.add(path, `must be an integer, is ${value}`);
+    }
+  }
+
+  private podSecurityContext(path: string, c: PodSecurityContext | undefined): void {
+    if (c === undefined) return;
+    this.wholeNumber(`${path}.fsGroup`, c.fsGroup);
+    this.wholeNumber(`${path}.runAsGroup`, c.runAsGroup);
+    this.wholeNumber(`${path}.runAsUser`, c.runAsUser);
+    for (const [index, group] of (c.supplementalGroups ?? []).entries()) {
+      this.wholeNumber(`${path}.supplementalGroups[${index}]`, group);
+    }
+  }
+
+  private securityContext(path: string, c: SecurityContext | undefined): void {
+    if (c === undefined) return;
+    this.wholeNumber(`${path}.runAsGroup`, c.runAsGroup);
+    this.wholeNumber(`${path}.runAsUser`, c.runAsUser);
+  }
+
+  private subdomainName(path: string, name: string): void {
+    if (isDnsSubdomain(name)) return;
+    this.add(
+      path,
+      `${quote(name)} is not a DNS-1123 subdomain of at most ${MAX_DNS_SUBDOMAIN_LENGTH} characters`,
+    );
+  }
+
+  /** Checks a variable name or an `envFrom` prefix. */
+  private envName(path: string, text: string): void {
+    if (/[^\x20-\x7e]|=/.test(text)) {
+      this.add(path, `${quote(text)} must be printable ASCII without '='`);
+    }
+    if (text.startsWith(reservedEnvPrefix)) {
+      this.add(
+        path,
+        `${quote(text)} starts with CELLO_, which is reserved for the variables the orchestrator sets`,
+      );
+    }
+  }
+
+  private envVar(path: string, e: EnvVar): void {
+    if (e.name === '') this.add(`${path}.name`, 'is required');
+    else this.envName(`${path}.name`, e.name);
+    if (e.valueFrom === undefined) return;
+    if (e.value !== undefined && e.value !== '') {
+      this.add(`${path}.valueFrom`, 'is not allowed when value is set');
+    }
+    this.valueFrom(`${path}.valueFrom`, e.valueFrom);
+  }
+
+  private valueFrom(path: string, s: EnvVarSource): void {
+    const set = [
+      s.secretKeyRef,
+      s.configMapKeyRef,
+      s.fieldRef,
+      s.resourceFieldRef,
+      s.fileKeyRef,
+    ].filter((source) => source !== undefined).length;
+    if (set === 0) this.add(path, `sets none of ${envSourceNames}`);
+    else if (set > 1) this.add(path, `sets more than one of ${envSourceNames}`);
+    if (s.secretKeyRef !== undefined) this.keyRef(`${path}.secretKeyRef`, s.secretKeyRef);
+    if (s.configMapKeyRef !== undefined) this.keyRef(`${path}.configMapKeyRef`, s.configMapKeyRef);
+    if (s.fieldRef !== undefined) this.fieldRef(`${path}.fieldRef`, s.fieldRef);
+    if (s.resourceFieldRef !== undefined) {
+      this.resourceFieldRef(`${path}.resourceFieldRef`, s.resourceFieldRef);
+    }
+    if (s.fileKeyRef !== undefined) this.fileKeyRef(`${path}.fileKeyRef`, s.fileKeyRef);
+  }
+
+  private keyRef(path: string, k: KeySelector): void {
+    this.subdomainName(`${path}.name`, k.name);
+    if (k.key === '') {
+      this.add(`${path}.key`, 'is required');
+    } else if (!isConfigKey(k.key)) {
+      this.add(
+        `${path}.key`,
+        `${quote(k.key)} is not a Secret or ConfigMap key (at most ${MAX_DNS_SUBDOMAIN_LENGTH} letters, digits, '-', '_' or '.'; not "." and not starting with "..")`,
+      );
+    }
+  }
+
+  private fileKeyRef(path: string, f: FileKeySelector): void {
+    for (const [name, value] of [
+      ['key', f.key],
+      ['path', f.path],
+      ['volumeName', f.volumeName],
+    ] as const) {
+      if (value === '') this.add(`${path}.${name}`, 'is required');
+    }
+  }
+
+  private fieldRef(path: string, f: ObjectFieldSelector): void {
+    if (f.fieldPath === '') {
+      this.add(`${path}.fieldPath`, 'is required');
+    } else if (!isEnvFieldPath(f.fieldPath)) {
+      this.add(
+        `${path}.fieldPath`,
+        `${quote(f.fieldPath)} is not a supported pod field: metadata.name, metadata.namespace, metadata.uid, spec.nodeName, spec.serviceAccountName, status.hostIP, status.hostIPs, status.podIP, status.podIPs, metadata.labels['<key>'] or metadata.annotations['<key>'] with a qualified-name key`,
+      );
+    }
+  }
+
+  private resourceFieldRef(path: string, r: ResourceFieldSelector): void {
+    if (r.resource === '') {
+      this.add(`${path}.resource`, 'is required');
+      return;
+    }
+    if (!isEnvResource(r.resource)) {
+      this.add(
+        `${path}.resource`,
+        `${quote(r.resource)} is not one of limits.cpu, limits.memory, limits.ephemeral-storage, requests.cpu, requests.memory, requests.ephemeral-storage, limits.hugepages-<size> or requests.hugepages-<size>`,
+      );
+      return;
+    }
+    const divisor = r.divisor;
+    if (divisor === undefined || divisor === '') return;
+    if (r.resource === 'limits.cpu' || r.resource === 'requests.cpu') {
+      if (divisor !== '1m' && divisor !== '1') {
+        this.add(
+          `${path}.divisor`,
+          `${quote(divisor)} is not supported with ${r.resource}; use 1m or 1`,
+        );
+      }
+    } else if (!byteDivisors.includes(divisor)) {
+      this.add(
+        `${path}.divisor`,
+        `${quote(divisor)} is not supported with ${r.resource}; use 1, 1k, 1M, 1G, 1T, 1P, 1E, 1Ki, 1Mi, 1Gi, 1Ti, 1Pi or 1Ei`,
+      );
+    }
+  }
+
+  private envFrom(path: string, e: EnvFromSource): void {
+    if (e.prefix !== undefined && e.prefix !== '') this.envName(`${path}.prefix`, e.prefix);
+    if (e.secretRef === undefined && e.configMapRef === undefined) {
+      this.add(path, 'sets neither secretRef nor configMapRef');
+    } else if (e.secretRef !== undefined && e.configMapRef !== undefined) {
+      this.add(path, 'sets both secretRef and configMapRef');
+    }
+    if (e.secretRef !== undefined) this.subdomainName(`${path}.secretRef.name`, e.secretRef.name);
+    if (e.configMapRef !== undefined) {
+      this.subdomainName(`${path}.configMapRef.name`, e.configMapRef.name);
     }
   }
 
@@ -300,4 +585,18 @@ export function validatePipeline(p: Pipeline): string[] {
   violations.metadata(p);
   violations.spec(p);
   return violations.problems;
+}
+
+/**
+ * The deprecations in the pipeline, each as `pipeline: <name>: <manifest path>: <message>`. They
+ * do not affect {@link validatePipeline}.
+ */
+export function pipelineWarnings(p: Pipeline): string[] {
+  return p.stages.flatMap((stage, index) =>
+    stage.fanOut === 'PerAvailableWorker'
+      ? [
+          `pipeline: ${p.name}: spec.stages[${index}].fanOut: PerAvailableWorker is deprecated; use PerItem with maxParallel`,
+        ]
+      : [],
+  );
 }

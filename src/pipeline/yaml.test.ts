@@ -70,6 +70,15 @@ describe('writeDocument', () => {
     );
   });
 
+  it('writes a sequence of integers and rejects one that is not', () => {
+    const doc: Mapping = [];
+    put(doc, 'groups', [1000, 2000]);
+    expect(writeDocument(doc)).toBe('groups:\n  - 1000\n  - 2000\n');
+    const bad: Mapping = [];
+    put(bad, 'groups', [1, 2.5]);
+    expect(() => writeDocument(bad)).toThrow('yaml: sequence item: 2.5 is not an integer');
+  });
+
   it('rejects a number that is not an integer', () => {
     const doc: Mapping = [];
     put(doc, 'count', 1.5);

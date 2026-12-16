@@ -197,7 +197,7 @@ describe('refused credentials', () => {
 
     expect(error).toBeInstanceOf(UnauthorizedError);
     expect((error as Error).message).toMatch(
-      /^worker: heartbeat: orchestrator returned 401 unauthorized/,
+      /^worker: heartbeat: orchestrator returned 401 unauthenticated/,
     );
     expect(causes[0]).toBe(error); // the handler's signal aborted with the refusal
     await advance(10_000);

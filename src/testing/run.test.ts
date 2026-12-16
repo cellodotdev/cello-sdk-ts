@@ -34,7 +34,7 @@ describe('runTask', () => {
   it('reports invalid input as a failure without retry', async () => {
     const result = await runTask(greet, { input: { name: 7 } });
     assertFailed(result, { retryable: false });
-    expect(result.error).toMatch(/^invalid input: name: /);
+    expect(result.error).toMatch(/^task greet: invalid input: 1 issue: \* \(invalid_type\)$/);
   });
 
   it('reports a failing handler as a retryable failure', async () => {

@@ -3,6 +3,7 @@ import {
   Client,
   ConflictError,
   NotFoundError,
+  RateLimitedError,
   RejectedError,
   UnavailableError,
   WaitRunError,
@@ -161,6 +162,24 @@ describe('triggerRun', () => {
     expect(seen[0]?.url).toBe('http://orchestrator.test/v1/pipelines/a%2Fb/c%20d%3Fe/runs');
   });
 
+  it('reports a 429 as RateLimitedError with the Retry-After and does not repeat the call', async () => {
+    const { fetch, seen } = stub(() =>
+      Response.json(
+        { code: 'rate_limited', error: 'slow down' },
+        { status: 429, headers: { 'retry-after': '2' } },
+      ),
+    );
+    const error: unknown = await clientFor(fetch)
+      .triggerRun('prod', 'ingest')
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(RateLimitedError);
+    expect(error).not.toBeInstanceOf(RejectedError);
+    expect(error).not.toBeInstanceOf(UnavailableError);
+    expect((error as RateLimitedError).retryAfterMs).toBe(2_000);
+    await advance(10_000);
+    expect(seen).toHaveLength(1);
+  });
+
   it('keeps an unreachable orchestrator apart from a rejected request', async () => {
     const down = clientFor(() => Promise.reject(new TypeError('fetch failed')));
     const error: unknown = await down.triggerRun('prod', 'ingest').catch((e: unknown) => e);
@@ -256,6 +275,25 @@ describe('waitRun', () => {
     await advance(1_000);
     expect((await outcome).state).toBe('failed');
     expect(seen).toHaveLength(3);
+  });
+
+  it('waits the Retry-After of a 503 instead of the interval', async () => {
+    const { fetch, seen } = stub((_s, call) =>
+      call === 1
+        ? Response.json(
+            { code: 'unavailable', error: 'down' },
+            { status: 503, headers: { 'retry-after': '5' } },
+          )
+        : Response.json(detailJson('failed')),
+    );
+    const outcome = clientFor(fetch).waitRun('r1', { intervalMs: 2_000 });
+    await advance(0);
+    expect(seen).toHaveLength(1);
+    await advance(4_900);
+    expect(seen).toHaveLength(1);
+    await advance(200);
+    expect((await outcome).state).toBe('failed');
+    expect(seen).toHaveLength(2);
   });
 
   it('keeps polling through an unavailable orchestrator', async () => {
@@ -391,4 +429,324 @@ describe('listRuns, listPipelines', () => {
     const client = clientFor(() => Promise.resolve(new Response('<html>', { status: 200 })));
     await expect(client.listPipelines()).rejects.toThrow(UnavailableError);
   });
+});
+
+describe('operations beyond runs', () => {
+  const runId = '01990000-0000-7000-8000-000000000000';
+
+  it('getPipeline reads the stages, the acceptance and the newest runs', async () => {
+    const { fetch, seen } = stub(() =>
+      Response.json({
+        namespace: 'cello-dev',
+        name: 'product-discovery',
+        generation: 2,
+        stageCount: 2,
+        observedAt: '2026-12-05T11:00:00Z',
+        schedule: '*/3 * * * *',
+        nextRunAt: '2026-12-05T12:03:00Z',
+        suspended: false,
+        accepted: { status: 'True', reason: 'Recorded', message: 'pipeline recorded' },
+        stages: [
+          { name: 'fetch-products', image: 'example/product-discovery:1', command: ['fetch'] },
+          { name: 'extract-prices', image: 'example/product-discovery:1', fanOut: 'PerItem' },
+        ],
+        recentRuns: [runJson({ state: 'succeeded' })],
+      }),
+    );
+    const pipeline = await clientFor(fetch).getPipeline('cello dev', 'a/b');
+    expect(seen[0]).toMatchObject({
+      method: 'GET',
+      url: 'http://orchestrator.test/v1/pipelines/cello%20dev/a%2Fb',
+    });
+    expect(pipeline).toMatchObject({
+      namespace: 'cello-dev',
+      generation: 2,
+      schedule: '*/3 * * * *',
+      nextRunAt: new Date('2026-12-05T12:03:00Z'),
+      suspended: false,
+      accepted: { status: 'True', reason: 'Recorded' },
+    });
+    expect(pipeline.stages).toEqual([
+      { name: 'fetch-products', image: 'example/product-discovery:1', command: ['fetch'] },
+      { name: 'extract-prices', image: 'example/product-discovery:1', fanOut: 'PerItem' },
+    ]);
+    expect(pipeline.recentRuns).toHaveLength(1);
+  });
+
+  it('listQueues sends the namespace and reads the counts', async () => {
+    const { fetch, seen } = stub(() =>
+      Response.json({
+        queues: [
+          {
+            taskName: 'enrich',
+            queued: 3,
+            assigned: 1,
+            oldestQueuedAgeSeconds: 12.5,
+            workers: 2,
+            capacity: 4,
+          },
+        ],
+      }),
+    );
+    const queues = await clientFor(fetch).listQueues({ namespace: 'shop' });
+    expect(seen[0]?.url).toBe('http://orchestrator.test/v1/queues?namespace=shop');
+    expect(queues).toEqual([
+      {
+        taskName: 'enrich',
+        queued: 3,
+        assigned: 1,
+        oldestQueuedAgeSeconds: 12.5,
+        workers: 2,
+        capacity: 4,
+      },
+    ]);
+  });
+
+  it('listRunEvents pages with after and limit', async () => {
+    const { fetch, seen } = stub(() =>
+      Response.json({
+        events: [
+          { seq: 12, type: 'run_started', at: '2026-12-05T12:00:00Z', detail: { trigger: 'api' } },
+        ],
+        nextAfter: 12,
+      }),
+    );
+    const page = await clientFor(fetch).listRunEvents(runId, { after: 0, limit: 100 });
+    expect(seen[0]?.url).toBe(`http://orchestrator.test/v1/runs/${runId}/events?after=0&limit=100`);
+    expect(page).toEqual({
+      events: [
+        {
+          seq: 12,
+          type: 'run_started',
+          at: new Date('2026-12-05T12:00:00Z'),
+          detail: { trigger: 'api' },
+        },
+      ],
+      nextAfter: 12,
+    });
+  });
+
+  it('listRunTasks filters and reads the error message', async () => {
+    const { fetch, seen } = stub(() =>
+      Response.json({
+        tasks: [
+          {
+            id: '01990000-0000-7000-8000-000000000001',
+            name: 'fetch-template',
+            stageIndex: 0,
+            batchIndex: 0,
+            state: 'failed',
+            attempt: 1,
+            workerId: '01990000-0000-7000-8000-000000000002',
+            assignedAt: '2026-12-05T12:00:00Z',
+            finishedAt: '2026-12-05T12:00:01Z',
+            error: { message: 'template "nope" not found' },
+          },
+        ],
+        nextCursor: 'c2',
+      }),
+    );
+    const page = await clientFor(fetch).listRunTasks(runId, {
+      stageIndex: 0,
+      state: 'failed',
+      limit: 10,
+      cursor: 'c1',
+    });
+    expect(seen[0]?.url).toBe(
+      `http://orchestrator.test/v1/runs/${runId}/tasks?stageIndex=0&state=failed&limit=10&cursor=c1`,
+    );
+    expect(page.nextCursor).toBe('c2');
+    expect(page.tasks[0]).toMatchObject({
+      state: 'failed',
+      attempt: 1,
+      error: 'template "nope" not found',
+      finishedAt: new Date('2026-12-05T12:00:01Z'),
+    });
+  });
+
+  it('retryRun posts without a body and reports a run that did not fail as a conflict', async () => {
+    const { fetch, seen } = stub((_s, call) =>
+      call === 1
+        ? Response.json(runJson())
+        : Response.json(
+            { code: 'run_not_failed', error: 'only failed runs can be retried' },
+            { status: 409 },
+          ),
+    );
+    const client = clientFor(fetch);
+    expect((await client.retryRun(runId)).state).toBe('running');
+    expect(seen[0]).toMatchObject({
+      method: 'POST',
+      url: `http://orchestrator.test/v1/runs/${runId}/retry`,
+      body: '',
+    });
+    const error: unknown = await client.retryRun(runId).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ConflictError);
+    expect(error).toMatchObject({ status: 409, code: 'run_not_failed' });
+  });
+
+  it('listAuditRecords reads a page of records', async () => {
+    const { fetch, seen } = stub(() =>
+      Response.json({
+        records: [
+          {
+            id: 7,
+            at: '2026-12-05T12:00:00Z',
+            principal: 'system:serviceaccount:shop:api',
+            method: 'POST',
+            route: '/v1/pipelines/{namespace}/{name}/runs',
+            status: 201,
+            namespace: 'shop',
+            pipeline: 'orders',
+            runId,
+            sourceAddress: '10.0.0.4',
+          },
+        ],
+        nextCursor: 'next',
+      }),
+    );
+    const page = await clientFor(fetch).listAuditRecords({ namespace: 'shop', limit: 50 });
+    expect(seen[0]?.url).toBe('http://orchestrator.test/v1/audit?namespace=shop&limit=50');
+    expect(page.nextCursor).toBe('next');
+    expect(page.records[0]).toEqual({
+      id: 7,
+      at: new Date('2026-12-05T12:00:00Z'),
+      principal: 'system:serviceaccount:shop:api',
+      method: 'POST',
+      route: '/v1/pipelines/{namespace}/{name}/runs',
+      status: 201,
+      namespace: 'shop',
+      pipeline: 'orders',
+      runId,
+      sourceAddress: '10.0.0.4',
+    });
+  });
+
+  it('enqueueTask posts the name and the input', async () => {
+    const { fetch, seen } = stub(() =>
+      Response.json(
+        {
+          id: runId,
+          name: 'shout',
+          state: 'queued',
+          attempt: 0,
+          maxAttempts: 1,
+          priority: 0,
+          createdAt: '2026-12-05T12:00:00Z',
+        },
+        { status: 201 },
+      ),
+    );
+    const task = await clientFor(fetch).enqueueTask('shout', { input: { text: 'hi' } });
+    expect(seen[0]).toMatchObject({ method: 'POST', url: 'http://orchestrator.test/v1/tasks' });
+    expect(JSON.parse(seen[0]?.body ?? '')).toEqual({ name: 'shout', input: { text: 'hi' } });
+    expect(task).toMatchObject({ id: runId, state: 'queued', maxAttempts: 1 });
+  });
+
+  it('enqueueTask leaves an absent input out', async () => {
+    const { fetch, seen } = stub(() =>
+      Response.json({
+        id: runId,
+        name: 'shout',
+        state: 'queued',
+        createdAt: '2026-12-05T12:00:00Z',
+      }),
+    );
+    await clientFor(fetch).enqueueTask('shout');
+    expect(JSON.parse(seen[0]?.body ?? '')).toEqual({ name: 'shout' });
+  });
+
+  it('getTask tells a task without a payload from one whose input is null', async () => {
+    const base = {
+      id: runId,
+      name: 'fetch',
+      state: 'succeeded',
+      attempt: 1,
+      maxAttempts: 3,
+      priority: 0,
+      createdAt: '2026-12-05T12:00:00Z',
+      runId: '01990000-0000-7000-8000-000000000009',
+      stage: 'fetch',
+      stageIndex: 0,
+      batchIndex: 1,
+      batchCount: 2,
+      error: { message: 'boom' },
+    };
+    const { fetch, seen } = stub((_s, call) =>
+      call === 1
+        ? Response.json(base)
+        : Response.json({ ...base, input: null, output: { ok: true } }),
+    );
+    const client = clientFor(fetch);
+    const hidden = await client.getTask(runId);
+    expect(seen[0]?.url).toBe(`http://orchestrator.test/v1/tasks/${runId}`);
+    expect('input' in hidden).toBe(false);
+    expect('output' in hidden).toBe(false);
+    expect(hidden).toMatchObject({ stage: 'fetch', batchCount: 2, error: 'boom' });
+    const visible = await client.getTask(runId);
+    expect(visible.input).toBeNull();
+    expect(visible.output).toEqual({ ok: true });
+  });
+
+  it('listWorkers sends the filters and reads the scope', async () => {
+    const { fetch, seen } = stub(() =>
+      Response.json({
+        workers: [
+          {
+            id: runId,
+            name: 'pod-1',
+            tasks: ['enrich'],
+            capacity: 4,
+            activeTasks: 1,
+            draining: false,
+            scope: { namespace: 'shop', pipeline: 'orders' },
+            protocolVersion: '1.1',
+            available: true,
+            lifecycle: 'long-running',
+            registeredAt: '2026-12-05T12:00:00Z',
+            lastSeenAt: '2026-12-05T12:00:05Z',
+          },
+        ],
+      }),
+    );
+    const workers = await clientFor(fetch).listWorkers({
+      namespace: 'shop',
+      taskName: 'enrich',
+      lifecycle: 'long-running',
+      available: false,
+    });
+    expect(seen[0]?.url).toBe(
+      'http://orchestrator.test/v1/workers?namespace=shop&taskName=enrich&lifecycle=long-running&available=false',
+    );
+    expect(workers[0]).toEqual({
+      id: runId,
+      name: 'pod-1',
+      tasks: ['enrich'],
+      capacity: 4,
+      activeTasks: 1,
+      available: true,
+      draining: false,
+      lifecycle: 'long-running',
+      scope: { namespace: 'shop', pipeline: 'orders' },
+      protocolVersion: '1.1',
+      registeredAt: new Date('2026-12-05T12:00:00Z'),
+      lastSeenAt: new Date('2026-12-05T12:00:05Z'),
+    });
+  });
+
+  it.each([
+    ['idempotencyKey', 'Idempotency-Key'],
+    ['concurrencyKey', 'Concurrency-Key'],
+    ['traceparent', 'traceparent'],
+    ['tracestate', 'tracestate'],
+  ] as const)(
+    'refuses a %s that cannot be a header value before sending',
+    async (option, header) => {
+      const { fetch, seen } = stub(() => Response.json(runJson(), { status: 201 }));
+      await expect(
+        clientFor(fetch).triggerRun('prod', 'ingest', { [option]: 'a\nb' }),
+      ).rejects.toThrow(`client: trigger run: ${header} is not a valid header value`);
+      expect(seen).toHaveLength(0);
+    },
+  );
 });

@@ -1,3 +1,5 @@
+import type { QueueScope } from '../worker/options.js';
+
 /** A task to queue in a {@link FakeOrchestrator}. Omitted fields get defaults. */
 export interface FakeTask {
   /** Default: a generated id. */
@@ -58,6 +60,8 @@ export interface Registration {
   lifecycle: string;
   protocolVersions: string[];
   workerId: string;
+  /** The queue scope the worker registered with; absent for an unscoped worker. */
+  scope?: QueueScope;
 }
 
 /** A worker the orchestrator currently knows. */
@@ -66,6 +70,7 @@ export interface FakeWorker {
   tasks: string[];
   capacity: number;
   draining: boolean;
+  scope?: QueueScope;
 }
 
 /** What the orchestrator knows about a queued task. */
