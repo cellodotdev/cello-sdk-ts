@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Pins the cello version the SDK is tested against: writes cello.version and refreshes
-# the Pipeline CRD that test/crd validates against. The checkout must be at the tag,
-# so the pin always names exactly the code whose CRD gets copied.
-# With --check it only verifies that the checkout is at the tag, which is what
-# conformance.sh does before it builds cello from a local checkout.
+# Pins the cello version the SDK is tested against: writes cello.version and refreshes the
+# Pipeline CRD that test/crd validates against and the two OpenAPI files that
+# src/client/contract.test.ts checks the client against. The checkout must be at the tag, so the
+# pin always names exactly the code whose files get copied.
+# With --check it verifies that the checkout is at the tag and that the three pinned files equal
+# the checkout's, which is what conformance.sh does before it builds cello from a local checkout.
 # Usage: scripts/pin-cello.sh [--check] <tag> <cello checkout>
 set -euo pipefail
 
@@ -40,16 +41,35 @@ else
   exit 2
 fi
 
+crd="$src/deploy/k8s/crds/cello.dev_pipelines.yaml"
+orchestrator_api="$src/docs/protocol/orchestrator-v1.openapi.yaml"
+worker_api="$src/docs/protocol/worker-v1.openapi.yaml"
+pinned_crd="$root/test/crd/testdata/cello.dev_pipelines.yaml"
+pinned_orchestrator_api="$root/test/contract/testdata/orchestrator-v1.openapi.yaml"
+pinned_worker_api="$root/test/contract/testdata/worker-v1.openapi.yaml"
+
 if $check_only; then
+  for pair in "$pinned_crd:$crd" "$pinned_orchestrator_api:$orchestrator_api" "$pinned_worker_api:$worker_api"; do
+    pinned=${pair%%:*}
+    source_file=${pair#*:}
+    if ! cmp -s "$pinned" "$source_file"; then
+      echo "pin-cello: $pinned differs from $source_file" >&2
+      exit 1
+    fi
+  done
   exit 0
 fi
 
-crd="$src/deploy/k8s/crds/cello.dev_pipelines.yaml"
-if [ ! -f "$crd" ]; then
-  echo "pin-cello: $crd does not exist; is $src a cello checkout?" >&2
-  exit 1
-fi
+for file in "$crd" "$orchestrator_api" "$worker_api"; do
+  if [ ! -f "$file" ]; then
+    echo "pin-cello: $file does not exist; is $src a cello checkout?" >&2
+    exit 1
+  fi
+done
 
+mkdir -p "$root/test/contract/testdata"
 printf '%s\n' "$tag" > "$root/cello.version"
-cp "$crd" "$root/test/crd/testdata/cello.dev_pipelines.yaml"
+cp "$crd" "$pinned_crd"
+cp "$orchestrator_api" "$pinned_orchestrator_api"
+cp "$worker_api" "$pinned_worker_api"
 echo "pinned cello $tag"

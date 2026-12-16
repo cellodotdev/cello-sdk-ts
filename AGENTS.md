@@ -20,7 +20,7 @@ src/testing/                                         in-memory orchestrator and 
 src/prometheus/, src/otel/                           optional integrations with optional peer dependencies
 examples/                                            hello (worker), client, pipelines (manifest generator)
 conformance/worker/                                  worker image for cello's protocol conformance runner
-test/                                                tests that span entry points; test/crd validates manifests against the pinned CRD
+test/                                                tests that span entry points; test/crd validates manifests against the pinned CRD, test/contract holds the pinned OpenAPI files
 docs/adr/                                            architecture decision records
 scripts/                                             deps-check.ts, pack-test.sh, conformance.sh, pin-cello.sh, crd-test.sh
 cello.version                                        cello image tag the conformance job and CRD copy are pinned to
@@ -43,7 +43,7 @@ MUST / NEVER. Violations are bugs.
 - **Timers:** use the global `setTimeout`/`clearTimeout` through `src/clock.ts`. NEVER `AbortSignal.timeout` or `node:timers/promises`: vitest fake timers do not control them.
 - **Imports:** `src/` uses relative `.js` specifiers. `examples/`, `conformance/` and `scripts/` import the SDK through its package name.
 - **Names:** NEVER create files or packages named `util`, `common`, `helpers`, `shared`, `misc`. Test-only support modules are `*.fixture.ts`.
-- **Generated files:** `pnpm-lock.yaml` is changed only by pnpm; `test/crd/testdata/*.yaml` only by `scripts/pin-cello.sh`.
+- **Generated files:** `pnpm-lock.yaml` is changed only by pnpm; `test/crd/testdata/*.yaml` and `test/contract/testdata/*.yaml` only by `scripts/pin-cello.sh`.
 
 ## Readability & change hygiene
 

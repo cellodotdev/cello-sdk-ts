@@ -74,7 +74,26 @@ A process runs at most `capacity + sum of concurrencies` tasks at once; across t
 
 ## Client
 
-`Client` calls the orchestrator API: trigger, read, wait for, cancel and list runs, and list pipelines. The URL comes from `CELLO_ORCHESTRATOR_URL`; every call takes an `AbortSignal` in its options.
+`Client` calls the orchestrator API: every operation of its OpenAPI files that a service needs (the table below). The URL comes from `CELLO_ORCHESTRATOR_URL`; every call takes an `AbortSignal` in its options.
+
+| Method                                      | Operation          | Route                                        |
+| ------------------------------------------- | ------------------ | -------------------------------------------- |
+| `listPipelines(namespace?)`                 | `listPipelines`    | `GET /v1/pipelines`                          |
+| `getPipeline(namespace, name)`              | `getPipeline`      | `GET /v1/pipelines/{namespace}/{name}`       |
+| `triggerRun(namespace, pipeline, options?)` | `triggerRun`       | `POST /v1/pipelines/{namespace}/{name}/runs` |
+| `listQueues(options?)`                      | `listQueues`       | `GET /v1/queues`                             |
+| `listRuns(options?)`                        | `listRuns`         | `GET /v1/runs`                               |
+| `getRun(runId)`, `waitRun(runId, options?)` | `getRun`           | `GET /v1/runs/{runId}`                       |
+| `listRunEvents(runId, options?)`            | `listRunEvents`    | `GET /v1/runs/{runId}/events`                |
+| `listRunTasks(runId, options?)`             | `listRunTasks`     | `GET /v1/runs/{runId}/tasks`                 |
+| `cancelRun(runId)`                          | `cancelRun`        | `POST /v1/runs/{runId}/cancel`               |
+| `retryRun(runId)`                           | `retryRun`         | `POST /v1/runs/{runId}/retry`                |
+| `listAuditRecords(options?)`                | `listAuditRecords` | `GET /v1/audit`                              |
+| `enqueueTask(name, options?)`               | `enqueueTask`      | `POST /v1/tasks`                             |
+| `getTask(taskId)`                           | `getTask`          | `GET /v1/tasks/{taskId}`                     |
+| `listWorkers(options?)`                     | `listWorkers`      | `GET /v1/workers`                            |
+
+`src/client/contract.test.ts` checks the table against the OpenAPI files of the pinned cello version, so an operation cello adds or moves fails the test.
 
 ```ts
 import { Client } from '@cellodotdev/cello-sdk';
@@ -88,6 +107,9 @@ const finished = await client.waitRun(run.id, { timeoutMs: 600_000 });
 console.log(created, finished.state);
 ```
 
+- `enqueueTask` is for development only: the orchestrator answers 404 `not_found` unless it runs with `DEV_BARE_TASKS=true`, and 403 unless the caller is cluster-wide. Start pipeline runs with `triggerRun`.
+- `getTask` returns `input` and `output` only to callers on the orchestrator's payload allow list; without them the keys are absent (`'input' in task` is `false`), and a payload of `null` is `null`.
+- A key or trace header of `triggerRun` that cannot be a header value (a line break, for example) throws before anything is sent.
 - `created` is `false` when an `idempotencyKey` or `concurrencyKey` matched a run that already exists; that run is returned.
 - `waitRun` polls immediately and every `intervalMs` (2 s), keeps polling through an unavailable orchestrator, and throws any other error. When `timeoutMs` elapses or its signal aborts it rejects with a `WaitRunError` that carries `lastRun`.
 - Failures are `OrchestratorError`s; `retryAfterMs` carries the answer's `Retry-After`. `UnavailableError` (no response, or a 5xx) is worth retrying, and `waitRun` waits at least `retryAfterMs` after a 503. `RateLimitedError` (429) means nothing was done: wait `retryAfterMs` and send again, the SDK never repeats the call itself. `RejectedError` (any other 4xx) is not worth retrying, and `UnauthorizedError` (401), `ForbiddenError` (403), `NotFoundError` (404) and `ConflictError` (409) refine it.
@@ -275,7 +297,7 @@ Cello ships a black-box conformance runner for the worker protocol ([`worker-v1.
 - **The pin.** `cello.version` holds the cello image tag (today `0.3.0`, a cello release). The job pulls `ghcr.io/cellodotdev/cello-orchestrator:<tag>` and `ghcr.io/cellodotdev/cello-conformance:<tag>`. The Pipeline CRD in `test/crd/testdata` is pinned to the same version.
 - **Run it locally** (Docker running): `pnpm conformance`. To build cello from a checkout at the pinned version: `CELLO_SRC=../cello pnpm conformance`. Reports land in `.build/conformance/`.
 - **The negative runs.** `pnpm conformance:negative` runs the worker with a fault from `conformance/worker/faults.ts` and passes only when the runner reports the matching failure: `CONFORMANCE_FAULT=no-heartbeat` (it never heartbeats) must fail `heartbeat`, and `CONFORMANCE_FAULT=bad-result` (its results have a misnamed `status` field) must fail `result`. They prove the suite catches a broken worker.
-- **Bump the pin.** Check out cello at the new version and run `pnpm pin-cello <tag> <checkout>`. It checks that the checkout is at the tag, writes `cello.version` and copies the CRD. Review the diff of `test/crd/testdata`, then run `pnpm check`, `pnpm test:crd` and `pnpm conformance`.
+- **Bump the pin.** Check out cello at the new version and run `pnpm pin-cello <tag> <checkout>`. It checks that the checkout is at the tag, writes `cello.version` and copies the CRD and the two OpenAPI files (`orchestrator-v1.openapi.yaml`, `worker-v1.openapi.yaml`) the client is checked against. `pnpm pin-cello --check <tag> <checkout>` only verifies that the three copies equal the checkout's. Review the diff of `test/crd/testdata` and `test/contract/testdata`, then run `pnpm check`, `pnpm test:crd` and `pnpm conformance`.
 
 ## Commands
 

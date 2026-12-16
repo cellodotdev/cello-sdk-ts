@@ -2,6 +2,7 @@ dist
 .build
 coverage
 pnpm-lock.yaml
+test/contract/testdata
 test/crd/testdata
 CHANGELOG.md
 test/testdata
